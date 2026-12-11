@@ -1,0 +1,560 @@
+/**
+ * dsh-workspace-vfs: nested workspaces over a virtual filesystem.
+ *
+ * The service is the single place that knows the table (grants, mounts,
+ * overlays), builds one world per workspace, and answers the read question
+ * every other module asks. It is registered as ctx.workspaceVfs through
+ * ctx.provide, so this package needs no dependency on any @deepseek-ai module.
+ *
+ * @module dsh-workspace-vfs
+ */
+
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { AuditLog } from './lib/audit.js'
+import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from './lib/access.js'
+import { applyParentDefault, canRead, grantRead, normalizeGrants, peersOf, revokeRead } from './lib/grants.js'
+import { joinVPath, normalizeVPath } from './lib/paths.js'
+import { Overlay } from './lib/overlay.js'
+import { Runner } from './lib/runner.js'
+import { Store } from './lib/store.js'
+import { HostWorld, World } from './lib/vfs.js'
+
+/**
+ * Publish a value as a cordis service, tolerating both surfaces (ctx.provide is
+ * mixed in from reflect; ctx.reflect.provide is the raw form).
+ * @param {any} ctx host context.
+ * @param {string} name service name.
+ * @param {any} value implementation.
+ * @returns {void}
+ */
+export function provide(ctx, name, value) {
+  if (typeof ctx.provide === 'function') { ctx.provide(name, value); return }
+  if (ctx.reflect !== undefined && typeof ctx.reflect.provide === 'function') { ctx.reflect.provide(name, value); return }
+  throw new Error('workspace-vfs: this cordis build exposes neither ctx.provide nor ctx.reflect.provide')
+}
+export const name = 'workspace-vfs'
+
+const MARKER = '.dsh-workspace-vfs'
+
+function nowIso() { return new Date().toISOString() }
+
+/**
+ * Copy one directory tree from a source into the anchor, never deleting.
+ * @param {string} source source directory.
+ * @param {string} target destination directory.
+ * @returns {Promise<number>} files written.
+ */
+async function copyTree(source, target) {
+  let written = 0
+  const walk = async (dir, dest) => {
+    await mkdir(dest, { recursive: true })
+    let items
+    try { items = await readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const item of items) {
+      const from = join(dir, item.name)
+      const to = join(dest, item.name)
+      if (item.isDirectory()) await walk(from, to)
+      else { await writeFile(to, await readFile(from)); written++ }
+    }
+  }
+  await walk(source, target)
+  return written
+}
+
+/**
+ * Whether a directory already holds something of its own.
+ *
+ * The marker is written by register(), so it says nothing about the person's
+ * content; everything else means the folder is a real one they picked or have
+ * been using, and adopting it as a virtual world would hide what is already
+ * there.
+ *
+ * @param {string} dir absolute directory.
+ * @returns {Promise<boolean>} true when the directory is not effectively empty.
+ */
+async function hasOwnContent(dir) {
+  let items
+  try { items = await readdir(dir, { withFileTypes: true }) } catch { return false }
+  for (const item of items) if (item.name !== MARKER) return true
+  return false
+}
+
+/** The provided service: one per host context. */
+export class WorkspaceVfs {
+  /**
+   * @param {any} ctx cordis context.
+   * @param {{root?: string, defaultMountMode?: 'read' | 'overlay',
+   *          runner?: {binaries?: string[], timeoutMs?: number, maxBytes?: number, maxFiles?: number}, 
+   *          maxScanFiles?: number, log?: (line: string) => void}} [config] plugin config.
+   */
+  constructor(ctx, config = {}) {
+    this.ctx = ctx
+    this.config = config
+    this.root = config.root !== undefined ? config.root : join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.dsh', 'storages', 'dsh-workspace-vfs')
+    this.log = config.log ?? (line => { try { ctx.logger?.warn?.('[workspace-vfs] ' + line) } catch { /* logging is best effort */ } })
+    this.audit = new AuditLog(join(this.root, 'audit.log'))
+    this.store = new Store(this.root, { log: this.log })
+    this.runner = new Runner({
+      pluginRoot: this.root,
+      binaries: config.runner?.binaries ?? ['git', 'node', 'npm', 'npx', 'python', 'python3', 'pip', 'rg', 'jq'],
+      timeoutMs: config.runner?.timeoutMs ?? 120000,
+      maxBytes: config.runner?.maxBytes ?? 200 * 1024 * 1024,
+      maxFiles: config.runner?.maxFiles ?? 20000,
+      audit: this.audit,
+      log: this.log,
+    })
+    this.worlds = new Map()
+    // Temporary access deviations, per workspace, oldest first. Memory only:
+    // they expire at the end of the turn that pushed them, so persisting them
+    // would only resurrect stale grants after a crash.
+    this.accessFrames = new Map()
+    this.installedAt = undefined
+    this.ready = this.init()
+  }
+
+  /** Load the table, record the installation instant, sweep old scratch dirs. */
+  async init() {
+    await this.store.load()
+    const db = this.store.db
+    if (typeof db.installedAt !== 'string') {
+      db.installedAt = nowIso()
+      await this.store.save()
+    }
+    this.installedAt = db.installedAt
+    try { const removed = await this.runner.gc(); if (removed > 0) this.log('reclaimed ' + String(removed) + ' stale scratch directories') } catch { /* best effort */ }
+  }
+
+  /**
+   * The workspace id owning one host path, auto-registering a plain workspace
+   * when the plugin had never seen it.
+   * @param {string} hostPath absolute host path (usually the session cwd).
+   * @returns {Promise<string | undefined>} the workspace id.
+   */
+  async ensureForCwd(hostPath) {
+    await this.ready
+    if (typeof hostPath !== 'string' || hostPath === '') return undefined
+    const known = this.store.findByAnchor(hostPath)
+    if (known !== undefined) return known
+    const registry = this.ctx.get?.('workspaceRegistry')
+    if (registry === undefined || registry === null) return undefined
+    let record
+    try {
+      const match = registry.list().find(ws => typeof ws.path === 'string' && ws.path.toLowerCase() === hostPath.toLowerCase())
+      if (match === undefined) return undefined
+      record = match
+    } catch { return undefined }
+    const createdAt = typeof record.createdAt === 'string' ? record.createdAt : ''
+    const isNew = createdAt !== '' && this.installedAt !== undefined && createdAt > this.installedAt
+    // A folder that already holds files is somebody's real directory - the
+    // sidebar's "physical disk create" picked it, or it predates the plugin.
+    // Adopting it as a virtual world would show an empty workspace and hide
+    // every file in it, so it stays a host passthrough: reads and writes are
+    // the disk's own. Our own creations are empty at this point, so they stay
+    // virtual.
+    const physical = await hasOwnContent(record.path)
+    const host = !isNew || physical
+    const entry = {
+      anchor: record.path,
+      title: typeof record.title === 'string' ? record.title : record.path,
+      mounts: [],
+      grants: { canRead: [], readableBy: [] },
+      overlay: { epoch: 1, createdAt: nowIso() },
+      host,
+    }
+    await this.store.mutate(db => { db.workspaces[record.id] = entry })
+    await this.audit.log({ kind: 'workspace-adopted', wsId: record.id, path: record.path, host, physical })
+    return record.id
+  }
+
+  /**
+   * A host-passthrough world for a path no workspace owns, so the providers
+   * behave like the stock ones outside every workspace instead of failing.
+   * @param {string} anchor absolute directory the world is rooted at.
+   * @returns {Promise<HostWorld>} the world.
+   */
+  async hostWorldFor(anchor) {
+    await this.ready
+    const key = 'host:' + anchor.toLowerCase()
+    const cached = this.worlds.get(key)
+    if (cached !== undefined) return cached
+    const world = new HostWorld({
+      wsId: key,
+      entry: { anchor, host: true, title: '' },
+      pluginRoot: this.root,
+      store: this.store,
+      options: { maxScanFiles: this.config.maxScanFiles },
+    })
+    await world.init()
+    this.worlds.set(key, world)
+    return world
+  }
+  /**
+   * The world for one workspace, cached.
+   * @param {string} wsId workspace id.
+   * @returns {Promise<World | HostWorld | undefined>} the world.
+   */
+  async worldFor(wsId) {
+    await this.ready
+    const cached = this.worlds.get(wsId)
+    if (cached !== undefined) return cached
+    const entry = this.store.get(wsId)
+    if (entry === undefined) return undefined
+    const world = entry.host === true
+      ? new HostWorld({ wsId, entry, pluginRoot: this.root, store: this.store, options: { maxScanFiles: this.config.maxScanFiles } })
+      : new World({ wsId, entry, pluginRoot: this.root, store: this.store, options: { maxScanFiles: this.config.maxScanFiles } })
+    await world.init()
+    this.worlds.set(wsId, world)
+    return world
+  }
+
+  /**
+   * Which workspace owns one host path, adopting it on first sight.
+   * @param {string} hostPath absolute host path (a session cwd, or a path inside one).
+   * @returns {Promise<{wsId: string, anchor: string, vpath: string} | undefined>} the owner.
+   */
+  async workspaceForPath(hostPath) {
+    await this.ready
+    if (typeof hostPath !== 'string' || hostPath === '') return undefined
+    const candidates = new Map()
+    const registry = this.ctx.get?.('workspaceRegistry')
+    if (registry !== undefined && registry !== null) {
+      try { for (const ws of registry.list()) if (typeof ws.path === 'string') candidates.set(ws.path, ws.id) } catch { /* registry optional */ }
+    }
+    for (const [id, entry] of this.store.entries()) if (typeof entry.anchor === 'string') candidates.set(entry.anchor, id)
+    // Match case-insensitively (Windows), but derive the virtual path from the
+    // caller's own spelling: slicing the lower-cased copy would hand every
+    // consumer a lower-cased path, so "/mnt/_WebSession/x" became
+    // "/mnt/_websession/x" and stopped resolving to the mount at all.
+    const normalized = hostPath.replaceAll('\\', '/')
+    const haystack = normalized.toLowerCase()
+    let best
+    for (const [path, id] of candidates) {
+      const needle = path.replaceAll('\\', '/').toLowerCase()
+      if (needle === '') continue
+      if (haystack === needle || haystack.startsWith(needle + '/')) {
+        if (best === undefined || needle.length > best.path.length) best = { path, id, needle }
+      }
+    }
+    if (best === undefined) return undefined
+    const wsId = await this.ensureForCwd(best.path)
+    if (wsId === undefined) return undefined
+    const rel = haystack === best.needle ? '/' : normalized.slice(best.needle.length)
+    return { wsId, anchor: best.path, vpath: normalizeVPath(rel) }
+  }
+  /** Drop a cached world after its mounts or grants changed. */
+  invalidate(wsId) {
+    if (wsId === undefined) this.worlds.clear()
+    else this.worlds.delete(wsId)
+  }
+
+  /**
+   * Whether one workspace may read another.
+   * @param {string} actorId reader.
+   * @param {string} targetId workspace being read.
+   * @returns {boolean} true when granted.
+   */
+  canRead(actorId, targetId) {
+    const actor = this.store.get(actorId)
+    const target = this.store.get(targetId)
+    if (actor === undefined || target === undefined) return actorId === targetId
+    // A host-backed world has no peer view of its own, so nothing may read it
+    // through the matrix. A host-backed *reader* is different: an explicit
+    // grant on a virtual target still applies to it (a legacy parent reading
+    // the child it just created).
+    if (target.host === true) return actorId === targetId
+    return canRead(this.store.db.workspaces, actorId, targetId)
+  }
+
+  /**
+   * The workspace's own access level, ignoring temporary switches.
+   * @param {string} wsId workspace id.
+   * @returns {'read' | 'write'} the base level.
+   */
+  baseAccessOf(wsId) {
+    const entry = this.store.get(wsId)
+    return entry === undefined ? 'write' : normalizeAccess(entry.access)
+  }
+
+  /**
+   * The temporary frames currently stacked on one workspace, oldest first.
+   * @param {string} wsId workspace id.
+   * @returns {Array<any>} a copy, so callers cannot mutate the chain.
+   */
+  accessFramesOf(wsId) {
+    const frames = this.accessFrames.get(wsId)
+    return frames === undefined ? [] : frames.map(frame => ({ ...frame }))
+  }
+
+  /**
+   * The level in force right now: the newest temporary frame, else the base.
+   * @param {string} wsId workspace id.
+   * @returns {'read' | 'write'} the effective level.
+   */
+  accessOf(wsId) {
+    return effectiveAccess(this.baseAccessOf(wsId), this.accessFrames.get(wsId) ?? [])
+  }
+
+  /**
+   * Set the base level. A user action: it also clears the temporary chain,
+   * because the chain is a deviation from a base that just changed.
+   * @param {string} wsId workspace id.
+   * @param {'read' | 'write'} access the new base level.
+   * @returns {Promise<{ok: boolean, access: string}>} the result.
+   */
+  async setBaseAccess(wsId, access) {
+    await this.ready
+    if (this.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+    const level = normalizeAccess(access)
+    await this.store.mutate(db => { db.workspaces[wsId].access = level })
+    this.accessFrames.delete(wsId)
+    this.invalidate(wsId)
+    await this.audit.log({ kind: 'access-set', wsId, access: level })
+    return { ok: true, access: level }
+  }
+
+  /**
+   * Move one workspace one level along the chain.
+   *
+   * A switch above the base is a grant the workspace did not have, and the
+   * caller must have obtained an approval first; this method trusts
+   * `approved` rather than asking, so the approval stays where the agent and
+   * the tool call live.
+   *
+   * @param {string} wsId workspace id.
+   * @param {'read' | 'write'} to requested level.
+   * @param {{by?: string, sessionId?: string, reason?: string, approved?: boolean}} [context] who and why.
+   * @returns {Promise<{ok: boolean, kind: string, effective: string, frames: any[], needsApproval?: boolean, reason?: string}>} the outcome.
+   */
+  async switchAccess(wsId, to, context = {}) {
+    await this.ready
+    if (this.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+    const base = this.baseAccessOf(wsId)
+    const frames = this.accessFrames.get(wsId) ?? []
+    const plan = planSwitch(base, frames, to)
+    if (plan.kind === 'noop') return { ok: true, kind: 'noop', effective: plan.effective, frames: this.accessFramesOf(wsId), ...(plan.reason === undefined ? {} : { reason: plan.reason }) }
+    if (plan.kind === 'refuse') return { ok: false, kind: 'refuse', effective: plan.effective, frames: this.accessFramesOf(wsId), reason: plan.reason }
+    if (plan.needsApproval === true && context.approved !== true) {
+      return { ok: false, kind: 'approval', effective: plan.effective, needsApproval: true, frames: this.accessFramesOf(wsId), reason: 'raising access above the base needs approval' }
+    }
+    const frame = {
+      to: plan.to,
+      from: plan.effective,
+      by: typeof context.by === 'string' ? context.by : 'agent',
+      sessionId: typeof context.sessionId === 'string' ? context.sessionId : undefined,
+      reason: typeof context.reason === 'string' ? context.reason : '',
+      createdAt: new Date().toISOString(),
+      approved: plan.needsApproval === true,
+    }
+    if (plan.kind === 'push') frames.push(frame)
+    else frames.pop()
+    this.accessFrames.set(wsId, frames)
+    this.invalidate(wsId)
+    await this.audit.log({ kind: plan.kind === 'push' ? 'access-temporary' : 'access-popped', wsId, to: plan.to, by: frame.by, sessionId: frame.sessionId ?? null, reason: frame.reason })
+    return { ok: true, kind: plan.kind, effective: this.accessOf(wsId), frames: this.accessFramesOf(wsId) }
+  }
+
+  /**
+   * Unwind the newest temporary frame, whatever it was.
+   * @param {string} wsId workspace id.
+   * @param {{by?: string}} [context] who undid it.
+   * @returns {Promise<{ok: boolean, effective: string, frames: any[], reason?: string}>} the outcome.
+   */
+  async popAccess(wsId, context = {}) {
+    await this.ready
+    const frames = this.accessFrames.get(wsId) ?? []
+    if (frames.length === 0) return { ok: false, effective: this.accessOf(wsId), frames: [], reason: 'no temporary switch to undo' }
+    const removed = frames.pop()
+    if (frames.length === 0) this.accessFrames.delete(wsId)
+    this.invalidate(wsId)
+    await this.audit.log({ kind: 'access-popped', wsId, to: removed.to, by: typeof context.by === 'string' ? context.by : 'user' })
+    return { ok: true, effective: this.accessOf(wsId), frames: this.accessFramesOf(wsId) }
+  }
+
+  /**
+   * Drop every frame one session pushed. Called when that session's turn ends,
+   * which is what makes an agent's temporary grant temporary.
+   * @param {string} sessionId the session whose turn ended.
+   * @returns {Promise<string[]>} the ids of the workspaces that changed.
+   */
+  async expireSessionAccess(sessionId) {
+    const changed = []
+    for (const [wsId, frames] of [...this.accessFrames.entries()]) {
+      const { kept, removed } = expireSessionFrames(frames, sessionId)
+      if (removed.length === 0) continue
+      if (kept.length === 0) this.accessFrames.delete(wsId)
+      else this.accessFrames.set(wsId, kept)
+      this.invalidate(wsId)
+      changed.push(wsId)
+      await this.audit.log({ kind: 'access-expired', wsId, sessionId, frames: removed.length, effective: this.accessOf(wsId) })
+    }
+    return changed
+  }
+
+  /**
+   * The workspaces this one may read.
+   * @param {string} wsId actor.
+   * @returns {string[]} peer ids.
+   */
+  peersOf(wsId) {
+    const entry = this.store.get(wsId)
+    if (entry === undefined || entry.host === true) return []
+    return peersOf(this.store.db.workspaces, wsId)
+  }
+
+  /**
+   * Register a workspace this plugin owns: create the anchor, store the record.
+   * @param {{anchor: string, title?: string, parentId?: string,
+   *          mounts?: any[], grants?: {canRead?: string[], readableBy?: string[]}}} spec inputs.
+   * @returns {Promise<string>} the new workspace id.
+   */
+  async register(spec) {
+    await this.ready
+    const { randomUUID } = await import('node:crypto')
+    const id = spec.id ?? randomUUID()
+    const anchor = spec.anchor
+    await mkdir(anchor, { recursive: true })
+    try { await writeFile(join(anchor, MARKER), '', { flag: 'a' }) } catch { /* marker is cosmetic */ }
+    await this.store.mutate(db => {
+      db.workspaces[id] = {
+        anchor,
+        title: spec.title ?? anchor,
+        mounts: Array.isArray(spec.mounts) ? spec.mounts : [],
+        grants: normalizeGrants(spec.grants, id),
+        overlay: { epoch: 1, createdAt: nowIso() },
+        host: false,
+      }
+      if (typeof spec.parentId === 'string' && spec.parentId !== '') applyParentDefault(db.workspaces, id, spec.parentId)
+    })
+    await this.audit.log({ kind: 'workspace-created', wsId: id, anchor, parentId: spec.parentId ?? null })
+    return id
+  }
+
+  /**
+   * Update the mount list of one workspace.
+   * @param {string} wsId workspace id.
+   * @param {any[]} mounts the new list.
+   * @returns {Promise<void>} resolves after the write.
+   */
+  async setMounts(wsId, mounts) {
+    await this.store.mutate(db => {
+      const entry = db.workspaces[wsId]
+      if (entry === undefined) return
+      entry.mounts = Array.isArray(mounts) ? mounts : []
+    })
+    this.invalidate(wsId)
+    await this.audit.log({ kind: 'mounts-updated', wsId, count: Array.isArray(mounts) ? mounts.length : 0 })
+  }
+
+  /**
+   * Grant one workspace read access to another.
+   * @param {string} actorId reader.
+   * @param {string} targetId workspace being read.
+   * @returns {Promise<boolean>} whether the table changed.
+   */
+  async grant(actorId, targetId) {
+    const changed = await this.store.mutate(db => grantRead(db.workspaces, actorId, targetId))
+    this.invalidate()
+    await this.audit.log({ kind: 'grant', actor: actorId, target: targetId, changed })
+    return changed
+  }
+
+  /**
+   * Revoke one workspace's read access to another.
+   * @param {string} actorId reader.
+   * @param {string} targetId workspace being read.
+   * @returns {Promise<boolean>} whether the table changed.
+   */
+  async revoke(actorId, targetId) {
+    const changed = await this.store.mutate(db => revokeRead(db.workspaces, actorId, targetId))
+    this.invalidate()
+    await this.audit.log({ kind: 'revoke', actor: actorId, target: targetId, changed })
+    return changed
+  }
+
+  /**
+   * The overlay's pending changes for one workspace.
+   * @param {string} wsId workspace id.
+   * @returns {Promise<{added: string[], modified: string[], deleted: string[]}>} the diff.
+   */
+  async diff(wsId) {
+    const entry = this.store.get(wsId)
+    if (entry === undefined) return { added: [], modified: [], deleted: [] }
+    const overlay = new Overlay(this.root, wsId)
+    await overlay.init()
+    const files = await overlay.files()
+    const added = []
+    const modified = []
+    const deleted = []
+    for (const file of files) {
+      if (Object.hasOwn(overlay.meta.base, file)) modified.push(file)
+      else added.push(file)
+    }
+    for (const tombstone of overlay.meta.tombstones) deleted.push(tombstone)
+    return { added, modified, deleted }
+  }
+
+  /**
+   * Write the overlay into the anchor directory (the explicit commit action).
+   * @param {string} wsId workspace id.
+   * @returns {Promise<{written: number, target: string}>} what happened.
+   */
+  async commit(wsId) {
+    const entry = this.store.get(wsId)
+    if (entry === undefined) throw new Error('unknown workspace: ' + wsId)
+    const overlay = new Overlay(this.root, wsId)
+    await overlay.init()
+    const files = await overlay.files()
+    let written = 0
+    for (const file of files) {
+      const target = join(entry.anchor, ...normalizeVPath(file).slice(1).split('/'))
+      await mkdir(join(target, '..'), { recursive: true })
+      await writeFile(target, await overlay.readBytes(file))
+      written++
+    }
+    for (const tombstone of overlay.meta.tombstones) {
+      const target = join(entry.anchor, ...normalizeVPath(tombstone).slice(1).split('/'))
+      try { const info = await stat(target); if (info.isFile()) await (await import('node:fs/promises')).rm(target, { force: true }) } catch { /* nothing to delete */ }
+    }
+    await this.audit.log({ kind: 'commit', wsId, written, target: entry.anchor })
+    return { written, target: entry.anchor }
+  }
+
+  /**
+   * Drop the overlay (and its tombstones) without touching the anchor.
+   * @param {string} wsId workspace id.
+   * @returns {Promise<void>} resolves after the reset.
+   */
+  async discard(wsId) {
+    const { removeOverlay } = await import('./lib/overlay.js')
+    await removeOverlay(this.root, wsId)
+    this.invalidate(wsId)
+    await this.audit.log({ kind: 'discard', wsId })
+  }
+}
+
+/**
+ * Cordis entry point: build the service and publish it as ctx.workspaceVfs.
+ * @param {any} ctx host context.
+ * @param {any} [config] plugin config.
+ * @returns {void}
+ */
+export function apply(ctx, config = {}) {
+  const service = new WorkspaceVfs(ctx, config)
+  ctx.provide === undefined ? ctx.reflect.provide('workspaceVfs', service) : ctx.provide('workspaceVfs', service)
+  // A temporary access switch lasts one turn. When the session that pushed it
+  // finishes a turn, unwind its frames; the event is an observation only, so a
+  // failing listener must never disturb the session.
+  if (typeof ctx.on === 'function') {
+    ctx.on('session/event', (session, event) => {
+      try {
+        if (event === null || event === undefined || event.type !== 'turn/end') return
+        const id = session === null || session === undefined ? undefined : session.id
+        if (typeof id !== 'string' || id === '') return
+        void service.expireSessionAccess(id).catch(() => {})
+      } catch { /* never disturb the session */ }
+    })
+  }
+}
+
+export { World, HostWorld }

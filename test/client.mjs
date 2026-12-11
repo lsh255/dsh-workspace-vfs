@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+let passed = 0, failed = 0
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  ok   ' + name) }
+  catch (error) { failed++; console.log('  FAIL ' + name + ' :: ' + error.message) }
+}
+
+const packageRoot = new URL('..', import.meta.url)
+const bundlePath = new URL('client.js', packageRoot)
+const source = await readFile(bundlePath, 'utf8')
+const registered = []
+const slotsRegistered = []
+const stubs = {
+  'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'Fragment' },
+  'react': { useState: (v) => [v, () => {}], useEffect: () => {}, useMemo: (fn) => fn(), useCallback: (fn) => fn, useRef: (v) => ({ current: v }) },
+  '@deepseek-ai/dsh-client-ui-primitives': { Button: 'Button', HoverCard: 'HoverCard', Menu: 'Menu', Modal: 'Modal', StateDot: 'StateDot', Tooltip: 'Tooltip' },
+  '@deepseek-ai/dsh-client-store': { defineStore: (spec) => Object.assign(() => {}, { __spec: spec, getState: () => spec.init() }) },
+}
+const loaded = []
+const window = {
+  __ModuleLoader__: {
+    load(spec) {
+      loaded.push(spec)
+      const exports = spec.factory((name) => {
+        if (Object.hasOwn(stubs, name)) return stubs[name]
+        throw new Error('unexpected module: ' + name)
+      })
+      registered.push(exports)
+    },
+  },
+}
+globalThis.window = window
+globalThis.document = { head: { querySelector: () => null, append() {} }, createElement: () => ({ setAttribute() {}, append() {} }), querySelector: () => null }
+
+await test('the bundle registers a client module', async () => {
+  await import(bundlePath.href)
+  assert.equal(loaded.length, 1)
+  assert.equal(registered.length, 1)
+  assert.equal(registered[0].name, 'dsh-workspace-vfs')
+  assert.deepEqual(registered[0].inject, ['slots', 'workspaces', 'sessions'])
+})
+
+await test('apply fills the sidebar slot without throwing', async () => {
+  const ctx = {
+    get(name) {
+      if (name === 'slots') return { inject: (_slot, fn) => fn(), register: (options, component) => { slotsRegistered.push({ options, component }) } }
+      if (name === 'workspaces') return { list: () => [], create: async () => ({ workspaceId: 'x' }) }
+      if (name === 'sessions') return { list: () => [] }
+      return undefined
+    },
+  }
+  await registered[0].apply(ctx)
+  assert.equal(slotsRegistered.length, 1)
+  assert.equal(slotsRegistered[0].options.name, 'sidebar.workspaces')
+  assert.equal(typeof slotsRegistered[0].component, 'function')
+})
+
+await test('the bundle carries the mount and grant controls', async () => {
+  assert.ok(source.includes('addSubMount'))
+  assert.ok(source.includes('subReadableBy'))
+  assert.ok(source.includes('permMounts'))
+  assert.ok(source.includes('/dsh-workspace-vfs/create'))
+  assert.ok(source.includes('/dsh-workspace-vfs/commit'))
+})
+
+/**
+ * Lift the one-line state renderer out of the bundle by its signature, the same
+ * way describeGrants is exercised.
+ */
+function liftedDescribeAccess() {
+  const match = /function describeAccess\(access, temporary\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'describeAccess(access, temporary) is in the bundle')
+  return new Function(match[0] + '\nreturn describeAccess')()
+}
+
+await test('the state line spells out the temporary switch and the base', async () => {
+  const describeAccess = liftedDescribeAccess()
+  assert.equal(describeAccess('write', []), '\u5F53\u524D\u72B6\u6001\uFF1A\u53EF\u5199')
+  assert.equal(describeAccess('read', []), '\u5F53\u524D\u72B6\u6001\uFF1A\u53EA\u8BFB')
+  assert.equal(
+    describeAccess('write', [{ to: 'read', reason: 'probe' }]),
+    '\u5F53\u524D\u72B6\u6001\uFF1A\u53EA\u8BFB\uFF08\u4E34\u65F6\uFF1Aprobe\uFF0C\u672C\u56DE\u5408\u7ED3\u675F\u56DE\u843D\uFF09\u00B7 \u57FA\u7840\uFF1A\u53EF\u5199',
+  )
+  assert.equal(
+    describeAccess('write', [{ to: 'read' }]),
+    '\u5F53\u524D\u72B6\u6001\uFF1A\u53EA\u8BFB\uFF08\u4E34\u65F6\uFF0C\u672C\u56DE\u5408\u7ED3\u675F\u56DE\u843D\uFF09\u00B7 \u57FA\u7840\uFF1A\u53EF\u5199',
+  )
+  // An approved elevation above a read-only base reads the same way.
+  assert.equal(
+    describeAccess('read', [{ to: 'write' }]),
+    '\u5F53\u524D\u72B6\u6001\uFF1A\u53EF\u5199\uFF08\u4E34\u65F6\uFF0C\u672C\u56DE\u5408\u7ED3\u675F\u56DE\u843D\uFF09\u00B7 \u57FA\u7840\uFF1A\u53EA\u8BFB',
+  )
+})
+
+await test('the physical-disk button is labelled and human-only', async () => {
+  const LABEL = String.raw`\u7269\u7406\u78C1\u76D8\u521B\u5EFA`
+  assert.ok(source.includes('subPick: "' + LABEL + '"'), 'the create-dialog picker button is renamed')
+  assert.ok(source.includes('addPick: "' + LABEL + '"'), 'the add-workspace picker button is renamed too')
+  assert.ok(source.includes('title: TEXT.addHint'), 'that button carries the same explanation')
+  assert.ok(source.includes('subPickHint'), 'the dialog explains what physical-disk creation does')
+  assert.ok(source.includes('title: TEXT.subPickHint'), 'the button carries that explanation as a tooltip')
+  assert.ok(source.includes('HUMAN ONLY'), 'the handler is marked as a human-only capability')
+  assert.ok(source.includes('createWorkspace({ path: picked })'), 'it uses the host workspace gateway, never the plugin route')
+})
+
+/**
+ * Lift tailBelow + workspaceLabel out of the bundle and exercise the label rule.
+ */
+function liftedWorkspaceLabel() {
+  const tail = /function tailBelow\(ancestorPath, childPath\) \{[\s\S]*?\n    \}/.exec(source)
+  const label = /function workspaceLabel\(view, trail\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(tail !== null, 'tailBelow is in the bundle')
+  assert.ok(label !== null, 'workspaceLabel is in the bundle')
+  return new Function(tail[0] + '\n' + label[0] + '\nreturn workspaceLabel')()
+}
+
+await test('a nested row shows the workspace title, not its folder name', async () => {
+  const workspaceLabel = liftedWorkspaceLabel()
+  // Regression: the row was rendered from the path segment below the parent, so
+  // a workspace named demo2 over the folder test2 kept reading "test2".
+  assert.equal(workspaceLabel({ title: 'demo2', path: 'D:/work/proj/test2' }, 'D:/work/proj'), 'demo2')
+  // The path segment is only the fallback, for a workspace with no title.
+  assert.equal(workspaceLabel({ title: '', path: 'D:/work/proj/test2' }, 'D:/work/proj'), 'test2')
+  assert.equal(workspaceLabel({ title: '   ', path: 'D:/work/proj/a/b' }, 'D:/work/proj'), 'a/b')
+  // A root row never had a trail to fall back to.
+  assert.equal(workspaceLabel({ title: 'root', path: 'D:/p' }, undefined), 'root')
+  assert.equal(workspaceLabel({ path: 'D:/p' }, undefined), 'D:/p')
+})
+
+await test('a picked folder takes the name typed in the dialog', async () => {
+  // Regression: the host creates the workspace under the folder's basename, so
+  // typing demo2 and picking ...\test2 produced a workspace called test2.
+  assert.ok(source.includes('renameWorkspace(created.workspaceId'), 'the picked workspace is renamed to the typed name')
+  assert.ok(source.includes('const typed = subName.trim()'), 'the typed name is what it is renamed to')
+  // and the rename has to land before the session opens, which is what adopts it
+  const renameAt = source.indexOf('renameWorkspace(created.workspaceId')
+  const settleAt = source.indexOf('settleSub(parent, created.workspaceId)', renameAt)
+  assert.ok(renameAt !== -1 && settleAt > renameAt, 'the rename precedes the session that adopts the workspace')
+})
+
+await test('the permissions panel carries the access switch and its chain', async () => {
+  assert.ok(source.includes('/dsh-workspace-vfs/access'))
+  assert.ok(source.includes('/dsh-workspace-vfs/access/pop'))
+  assert.ok(source.includes('setPermAccessLevel'))
+  assert.ok(source.includes('permTemporary'))
+  assert.ok(source.includes('popPermTemporary'))
+  assert.ok(source.includes('describeAccess(permAccess, permTemporary)'))
+})
+
+/**
+ * The bundle is a single generated file, so the summary renderer is lifted out
+ * of it by its own signature and exercised directly. A rename or a shape change
+ * fails the assertion below rather than silently skipping the test.
+ */
+function liftedDescribeGrants() {
+  const match = /function describeGrants\(names, canRead, readableBy\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'describeGrants(names, canRead, readableBy) is in the bundle')
+  return new Function(match[0] + '\nreturn describeGrants')()
+}
+
+const NAMES = {
+  'd99424bf-5ed8-4551-8630-ad0323ebdce6': 'DSH_workspace',
+  '398153c6-5bc6-4014-8b71-86c66506f9c8': 'vfs-demo',
+}
+
+await test('the grant summary prints workspace names, not ids', async () => {
+  const describeGrants = liftedDescribeGrants()
+  assert.equal(
+    describeGrants(NAMES, [], ['d99424bf-5ed8-4551-8630-ad0323ebdce6']),
+    '\u672C\u5DE5\u4F5C\u533A\u53EF\u8BFB\uFF1A\u65E0\uFF1B\u5141\u8BB8\u8BFB\u672C\u5DE5\u4F5C\u533A\uFF1ADSH_workspace',
+  )
+  assert.equal(
+    describeGrants(NAMES, ['398153c6-5bc6-4014-8b71-86c66506f9c8'], []),
+    '\u672C\u5DE5\u4F5C\u533A\u53EF\u8BFB\uFF1Avfs-demo\uFF1B\u5141\u8BB8\u8BFB\u672C\u5DE5\u4F5C\u533A\uFF1A\u65E0',
+  )
+})
+
+await test('an unknown id falls back to its short form instead of throwing', async () => {
+  const describeGrants = liftedDescribeGrants()
+  assert.equal(
+    describeGrants({}, [], ['deadbeef-0000-4000-8000-000000000000']),
+    '\u672C\u5DE5\u4F5C\u533A\u53EF\u8BFB\uFF1A\u65E0\uFF1B\u5141\u8BB8\u8BFB\u672C\u5DE5\u4F5C\u533A\uFF1Adeadbeef',
+  )
+})
+
+await test('both summaries are fed every workspace name the host reported', async () => {
+  assert.ok(source.includes('describeGrants(peerNames,'))
+  assert.equal(source.includes('describeGrants(peerChoices,'), false)
+  assert.equal(source.match(/setPeerNames\(namesOf\(body\.workspaces\)\)/g).length, 2)
+})
+
+console.log('')
+console.log('passed=' + passed + ' failed=' + failed)
+if (failed > 0) process.exitCode = 1

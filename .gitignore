@@ -1,0 +1,11 @@
+# dependencies
+node_modules/
+
+# profile-patch backups and local scratch
+*.bak-*
+_shots/
+*.log
+
+# OS noise
+Thumbs.db
+.DS_Store

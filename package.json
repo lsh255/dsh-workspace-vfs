@@ -1,0 +1,49 @@
+{
+  "name": "dsh-workspace-vfs",
+  "version": "0.2.0",
+  "description": "Nested workspaces with a virtual filesystem: explicit read grants, overlay writes, controlled runner, workspace-scoped session history",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./service": "./index.js",
+    "./fs": "./plugin/fs.js",
+    "./shell": "./plugin/shell.js",
+    "./spill": "./plugin/spill.js",
+    "./tools-search": "./plugin/tools-search.js",
+    "./tools-session": "./plugin/tools-session.js",
+    "./tools-access": "./plugin/tools-access.js",
+    "./routes": "./plugin/routes.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "plugin",
+    "tools",
+    "cordis.patch.yml",
+    "INSTALL.cmd",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.2.0 <0.4.0",
+    "node": ">=20"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-store"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
+  }
+}

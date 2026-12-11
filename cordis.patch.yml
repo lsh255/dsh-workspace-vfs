@@ -1,0 +1,27 @@
+# This file is DOCUMENTATION, not wiring.
+#
+# dsh-workspace-vfs deliberately does not declare `dsh.bundle`. There is exactly
+# one supported way to install it, and it is not a bundle patch:
+#
+#   tools/install.mjs  (run with DSH fully quit)
+#
+# which declares the package as a profile dependency and writes a managed block
+# into ~/.dsh/profiles/desktop/cordis.patch.yml. Every row in that block is
+# gated on the package still being installed, because a pnpm run deletes
+# node_modules packages the manifest does not declare; an ungated disable here
+# would leave DSH without ctx.fs and unable to open a conversation.
+#
+# A second, ungated copy of these rows would also double-register the fs
+# provider, so this file must never be loaded. That is why dsh.bundle is gone.
+#
+# The rows the managed block contains, for reference:
+#
+#   disable  fs-sandbox                     gate: node_modules/dsh-workspace-vfs/package.json
+#   disable  spill-local                    gate: node_modules/dsh-workspace-vfs/package.json
+#   disable  tool-fs-search                 gate: .../plugin/tools-search.js
+#   disable  optional-tool-session-query    gate: .../plugin/tools-session.js
+#   insert   workspace-vfs-session          into group optional-session-search
+#   insert   workspace-vfs, -fs, -spill, -search, -routes
+#
+# The shell, subprocess, pwsh and tool-executor rows stay stock: the PTC tool
+# runtime spawns run_code's worker through them.

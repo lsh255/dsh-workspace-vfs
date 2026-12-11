@@ -1,0 +1,319 @@
+/**
+ * The host routes the client half talks to: create, mounts, grants, commit,
+ * discard, diff and state.
+ *
+ * @module dsh-workspace-vfs/plugin/routes
+ */
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
+import { normalizeGrants } from '../lib/grants.js'
+import { applyPrune, planPrune } from '../lib/registry-prune.js'
+
+const PREFIX = '/dsh-workspace-vfs'
+const MARKER = '.dsh-workspace-vfs'
+const MAX_BODY_BYTES = 65536
+
+/**
+ * The ids the host workspace registry currently lists.
+ *
+ * Undefined means "do not reconcile": the row may not have activated yet, and
+ * guessing from a half-built list would delete live workspaces.
+ *
+ * @param {any} registry the workspace registry service, or undefined.
+ * @returns {Set<string> | undefined} the ids, when the registry answered.
+ */
+function liveWorkspaceIds(registry) {
+  if (registry === undefined || registry === null) return undefined
+  try {
+    const listed = registry.list()
+    if (!Array.isArray(listed)) return undefined
+    return new Set(listed.map(row => (row === null || row === undefined ? undefined : row.id)).filter(id => typeof id === 'string'))
+  } catch {
+    return undefined
+  }
+}
+
+function requireSegment(name) {
+  const trimmed = typeof name === 'string' ? name.trim() : ''
+  if (trimmed === '') throw new Error('workspace name is required')
+  if (trimmed === '.' || trimmed === '..') throw new Error('workspace name must not be . or ..')
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\u0000')) throw new Error('workspace name must be a single path segment')
+  return trimmed
+}
+
+async function readJson(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) throw new Error('request body too large')
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (text.trim() === '') return {}
+  return JSON.parse(text)
+}
+
+function sendJson(res, status, body) {
+  const payload = Buffer.from(JSON.stringify(body), 'utf8')
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': payload.length })
+  res.end(payload)
+}
+
+function normalizeMounts(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue
+    if (typeof item.hostPath !== 'string' || item.hostPath === '') continue
+    out.push({
+      id: typeof item.id === 'string' && item.id !== '' ? item.id : randomUUID(),
+      name: typeof item.name === 'string' && item.name !== '' ? item.name : (item.hostPath.split(/[\\/]/).pop() ?? 'mount'),
+      hostPath: item.hostPath,
+      mode: item.mode === 'overlay' ? 'overlay' : 'read',
+      createdAt: new Date().toISOString(),
+    })
+  }
+  return out
+}
+
+/**
+ * Build the tree of registered workspaces from directory ancestry.
+ * @param {Array<{id: string, anchor: string}>} entries workspace records.
+ * @returns {Array<{id: string, parentId: string | null, depth: number}>} tree rows.
+ */
+export function buildTree(entries) {
+  const rows = entries.map(entry => ({ id: entry.id, anchor: entry.anchor.toLowerCase(), parentId: null, depth: 0 }))
+  for (const row of rows) {
+    let best
+    for (const other of rows) {
+      if (other === row) continue
+      if (row.anchor.startsWith(other.anchor + sep) || row.anchor.startsWith(other.anchor + '/')) {
+        if (best === undefined || other.anchor.length > best.anchor.length) best = other
+      }
+    }
+    if (best !== undefined) { row.parentId = best.id; row.depth = (best.depth ?? 0) + 1 }
+  }
+  return rows
+}
+
+export const name = 'workspace-vfs-routes'
+export const inject = ['webServer', 'workspaceVfs']
+
+/**
+ * Mount the route table.
+ * @param {any} ctx host context.
+ * @returns {void}
+ */
+export function apply(ctx) {
+  const svc = ctx.workspaceVfs
+  // Resolved per request: the registry row may activate after this plugin.
+  const registryOf = () => ctx.get('workspaceRegistry')
+
+  /**
+   * Register every workspace the host lists but this plugin has not seen yet.
+   *
+   * The host flag is decided here too: a folder that already holds files stays
+   * a host passthrough, an empty one becomes a virtual world. Best effort — a
+   * registry that is not ready yet must not fail a state read.
+   *
+   * @returns {Promise<void>} resolves after any adoption is persisted.
+   */
+  async function adoptMissing() {
+    const registry = registryOf()
+    if (registry === undefined || registry === null) return
+    let rows
+    try { rows = registry.list() } catch { return }
+    if (!Array.isArray(rows)) return
+    for (const row of rows) {
+      if (row === null || typeof row !== 'object' || typeof row.path !== 'string' || row.path === '') continue
+      try { await svc.ensureForCwd(row.path) } catch { /* keep the rest of the list */ }
+    }
+  }
+
+  /**
+   * Forget workspaces the host deleted, and grant references to them.
+   *
+   * DSH sends no "workspace removed" event, so the table is reconciled against
+   * the registry on every state read. The plan module refuses to act on an
+   * unusable registry, so this cannot delete anything by accident.
+   *
+   * @returns {Promise<void>} resolves after any change is persisted.
+   */
+  async function reconcile() {
+    const live = liveWorkspaceIds(registryOf())
+    if (live === undefined) return
+    const plan = planPrune(svc.store.db.workspaces, live)
+    if (plan.removed.length === 0 && plan.grantFixes.length === 0) return
+    await svc.store.mutate(db => { applyPrune(db.workspaces, plan) })
+    svc.invalidate()
+    for (const id of plan.removed) {
+      await svc.audit.log({ kind: 'workspace-pruned', wsId: id, reason: 'absent from the host workspace registry' })
+    }
+    if (plan.grantFixes.length > 0) {
+      await svc.audit.log({ kind: 'grants-pruned', workspaces: plan.grantFixes.map(fix => fix.id) })
+    }
+  }
+
+  const handler = async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const action = url.pathname.startsWith(PREFIX) ? url.pathname.slice(PREFIX.length) : url.pathname
+    try {
+      if (req.method === 'GET' && action === '/state') {
+        await svc.ready
+        await reconcile()
+        // Adoption is normally lazy (the first path resolved inside a workspace
+        // registers it), which left a folder just created by the sidebar's
+        // "physical disk create" invisible here until something touched it.
+        // Pull every workspace the registry knows into the table instead, so
+        // the panel and the grant lists are complete as soon as they open.
+        await adoptMissing()
+        // DSH owns workspace names: a rename there must show here too, and the
+        // title we store at adoption is only a snapshot (a folder picked on the
+        // physical disk is created under its basename, then renamed).
+        const titles = new Map()
+        const registry = registryOf()
+        if (registry !== undefined && registry !== null) {
+          try {
+            for (const row of registry.list()) {
+              if (row === null || typeof row !== 'object' || typeof row.id !== 'string') continue
+              if (typeof row.title === 'string' && row.title !== '') titles.set(row.id, row.title)
+            }
+          } catch { /* the registry is optional; fall back to the stored title */ }
+        }
+        const entries = svc.store.entries().map(([id, entry]) => ({ id, ...entry }))
+        const tree = buildTree(entries.map(entry => ({ id: entry.id, anchor: entry.anchor })))
+        const rows = entries.map(entry => ({
+          id: entry.id,
+          title: titles.get(entry.id) ?? entry.title,
+          anchor: entry.anchor,
+          host: entry.host === true,
+          mounts: entry.mounts ?? [],
+          grants: normalizeGrants(entry.grants, entry.id),
+          access: svc.baseAccessOf(entry.id),
+          effectiveAccess: svc.accessOf(entry.id),
+          temporary: svc.accessFramesOf(entry.id),
+          parentId: tree.find(row => row.id === entry.id)?.parentId ?? null,
+          depth: tree.find(row => row.id === entry.id)?.depth ?? 0,
+        }))
+        sendJson(res, 200, { ok: true, workspaces: rows, installedAt: svc.installedAt })
+        return
+      }
+      if (req.method === 'POST' && action === '/create') {
+        const body = await readJson(req)
+        // This route is reachable from agent code (it is a plain HTTP route, not
+        // a UI action), so it only ever creates a virtual child under its
+        // parent. Registering an existing physical folder is the sidebar's
+        // "physical disk create" button, which goes through the host's own
+        // workspace-create gateway and stays human-only.
+        if (body.path !== undefined || body.physical === true) {
+          throw new Error('physical-disk creation is human-only: use the sidebar button; this route creates a child workspace by folder name under its parent')
+        }
+        const name = requireSegment(body.name)
+        const parentId = typeof body.parentId === 'string' ? body.parentId : ''
+        const parent = svc.store.get(parentId)
+        if (parent === undefined) throw new Error('parent workspace is unknown: ' + parentId)
+        const target = resolve(join(parent.anchor, name))
+        const prefix = parent.anchor.endsWith(sep) ? parent.anchor : parent.anchor + sep
+        if (target !== parent.anchor && !target.startsWith(prefix)) throw new Error('target escapes the parent workspace')
+        await mkdir(target, { recursive: true })
+        await writeFile(join(target, MARKER), '', { flag: 'a' })
+        const registry = registryOf()
+        if (registry === undefined || registry === null) throw new Error('workspace registry is not available yet; try again in a moment')
+        const created = await registry.create(target)
+        const readableBy = Array.isArray(body.readableBy) ? body.readableBy.filter(id => typeof id === 'string') : []
+        const canRead = Array.isArray(body.canRead) ? body.canRead.filter(id => typeof id === 'string') : []
+        if (!readableBy.includes(parentId)) readableBy.push(parentId)
+        const id = await svc.register({
+          id: created.id,
+          anchor: target,
+          title: name,
+          parentId,
+          mounts: normalizeMounts(body.mounts),
+          grants: { canRead, readableBy },
+        })
+        for (const reader of readableBy) if (reader !== id) await svc.grant(reader, id)
+        for (const targetId of canRead) if (targetId !== id) await svc.grant(id, targetId)
+        sendJson(res, 200, { ok: true, workspaceId: id, anchor: target })
+        return
+      }
+      if (req.method === 'POST' && action === '/mode') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        const entry = svc.store.get(wsId)
+        if (entry === undefined) throw new Error('unknown workspace: ' + wsId)
+        const host = body.host !== false
+        await svc.store.mutate(db => { if (db.workspaces[wsId] !== undefined) db.workspaces[wsId].host = host })
+        svc.invalidate(wsId)
+        await svc.audit.log({ kind: 'mode', wsId, host })
+        sendJson(res, 200, { ok: true, workspaceId: wsId, host })
+        return
+      }
+      if (req.method === 'POST' && action === '/access') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        // The base level is a user decision; a temporary deviation is the
+        // agent's business and goes through the workspace_access tool.
+        const result = await svc.setBaseAccess(wsId, body.access)
+        sendJson(res, 200, { ok: true, ...result, effectiveAccess: svc.accessOf(wsId) })
+        return
+      }
+      if (req.method === 'POST' && action === '/access/pop') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        const result = await svc.popAccess(wsId, { by: 'user' })
+        sendJson(res, 200, result)
+        return
+      }
+      if (req.method === 'POST' && action === '/grants') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        const canRead = Array.isArray(body.canRead) ? body.canRead : []
+        const readableBy = Array.isArray(body.readableBy) ? body.readableBy : []
+        await svc.store.mutate(db => { db.workspaces[wsId].grants = normalizeGrants({ canRead, readableBy }, wsId) })
+        svc.invalidate()
+        await svc.audit.log({ kind: 'grants-set', wsId, canRead, readableBy })
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'POST' && action === '/mounts') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        await svc.setMounts(wsId, normalizeMounts(body.mounts))
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'POST' && action === '/commit') {
+        const body = await readJson(req)
+        const result = await svc.commit(String(body.workspaceId ?? ''))
+        sendJson(res, 200, { ok: true, ...result })
+        return
+      }
+      if (req.method === 'POST' && action === '/discard') {
+        const body = await readJson(req)
+        await svc.discard(String(body.workspaceId ?? ''))
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'GET' && action === '/diff') {
+        const wsId = url.searchParams.get('workspaceId') ?? ''
+        const diff = await svc.diff(wsId)
+        sendJson(res, 200, { ok: true, ...diff })
+        return
+      }
+      sendJson(res, 404, { ok: false, error: 'unknown route: ' + action })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      await svc.audit.log({ kind: 'route-rejected', action, error: message })
+      sendJson(res, 400, { ok: false, error: message })
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: PREFIX, handler }), 'workspace-vfs routes')
+}

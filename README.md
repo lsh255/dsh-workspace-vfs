@@ -1,0 +1,338 @@
+# dsh-workspace-vfs
+
+Workspace nesting with an explicit read matrix, over a virtual filesystem.
+
+Inspired by [dsh-workspace-nest](https://github.com/CIBUDAYI3906/dsh-workspace-nest)
+(MIT) for the sidebar tree, and by [Mirage](https://github.com/strukto-ai/mirage)
+for the capability model: a workspace is a set of mounts plus a permission
+document, not a directory the agent can walk freely.
+
+## 隔离边界（先读这一节）
+
+| 能力 | 是否隔离 | 说明 |
+|---|---|---|
+| `read` / `write` / `edit` / `apply_patch` | ✅ 完全隔离 | 走 `ctx.fs`，授权矩阵与 overlay 全部生效 |
+| `listDir` / `stat` / 目录浏览 | ✅ 完全隔离 | 未授权 = 不存在（`no such file`），不是拒绝 |
+| 会话历史（`session_search` 等 5 个工具） | ✅ 隔离 | 与文件用同一张矩阵（见下文「Session history」） |
+| **`glob` / `grep`** | ❌ **不完全隔离** | 见下 |
+| `bash` / `pwsh` / `run_code` | ❌ 宿主 | 刻意保留，见「Honest limits」 |
+
+### `glob` / `grep` 是**不完全隔离**的
+
+这两个工具由 **agent preset** 在**每个会话的 scope** 里注册，直接调用宿主
+ripgrep。插件无法替换它们，原因是 DSH 的注册规则：
+
+> 注册是全局或调用方 agent scope。**Scoped tools shadow globals**；
+> 同一层内重名会失败。
+
+- profile patch 停用的是**宿主层**的 `tool-fs-search`（确实停了）；
+- preset 又在**会话 scope** 里插了一份，profile patch 够不到；
+- 本插件注册的 `glob`/`grep` 落在全局层，被会话 scope 的那份**遮蔽**。
+
+因此在本插件启用后：
+
+- 在**子工作区**里执行 `grep -r D:\work\parent`（或 `glob **/*` 指向父目录）
+  **仍然能读到父工作区的内容**；
+- 它们返回的是**绝对宿主路径**，而这正是内置实现的标志——本插件的实现只返回相对路径。
+
+这是已知缺口，不是配置错误。彻底修好只有两条路，都要动宿主侧：
+
+1. 让 preset 引用本插件的实现（改 `dsh-web-app/presets/cordis.patch.yml`）；
+2. 在 agent 创建时拿到 `agent.ctx`，用 per-session scope 注册去覆盖 preset 的。
+
+**在修好之前，请不要把「子工作区看不到父工作区」当作安全边界来依赖** ——
+它只对读写与列目录成立。
+
+## What it does
+
+* **Nested workspaces** derived from directory ancestry, exactly like nest.
+* **An explicit read matrix**: every workspace declares which workspaces may
+  read it (`readableBy`) and which it may read (`canRead`). The parent may read
+  a new child by default; the child may not read the parent. There is no
+  transitivity: A reading B and B reading C does not give A access to C.
+* **A virtual world per workspace**:
+  * `/` is the workspace overlay. Writes never touch the anchor directory.
+  * `/mnt/<name>` is a mounted host directory. `read` mounts are read-only;
+    `overlay` mounts read through to the host but capture writes in the overlay.
+  * `/tmp` is ram, discarded when the process ends.
+  * `/peers/<workspace>` is another workspace's world, read-only, and only
+    present when the matrix grants it. An ungranted peer is absent, not
+    denied.
+* **Commit is explicit**: `commit` writes the overlay into the anchor directory;
+  `discard` throws the overlay away. Nothing reaches the host disk otherwise.
+* **A controlled runner**: commands outside the builtin set run in a scratch
+  directory under `~/.dsh/storages/dsh-workspace-vfs/scratch`, are killed on
+  timeout, have their changes collected into the overlay, and the scratch
+  directory is deleted on every path (plus a sweep at startup).
+
+## Session history
+
+DSH stores one host cwd per session, and the stock session-query tools
+authorize a target by **exact cwd equality**. Because every workspace maps to
+its own anchor directory, a parent workspace could never read the conversation
+of a child workspace.
+
+`plugin/tools-session.js` re-registers the same five tools
+(`session_search`, `session_event_search`, `session_trace`,
+`session_event_trace`, `session_event_read`) and asks the **same matrix** the
+filesystem asks:
+
+| caller | target | verdict |
+|---|---|---|
+| own session | — | allowed |
+| any session in the same workspace | — | allowed (identical to the stock rule) |
+| granted workspace | — | allowed, and audit-logged as `session-cross-read` |
+| ungranted workspace | — | `session target is outside the caller workspace` |
+| anything | host-backed workspace | refused (nothing reads a host world through the matrix) |
+
+`session_search` has one inherited limitation: the query service filters by
+exact cwd, so it searches the caller's cwd plus the **anchor root** of every
+readable workspace. Sessions created in a subdirectory of a workspace are not
+covered — the stock tools have the same limitation. The event and trace tools
+take an explicit session id and resolve it through the workspace table, so they
+do not share it.
+
+**Session identity is the session's own cwd, not its working directory.** A
+subagent spawned with a different `cwd` keeps its parent session's identity, so
+a subagent working inside `vfs-demo` can still read the conversation of the
+session that spawned it (measured: allowed, no `session-cross-read` entry,
+because both sessions belong to the parent workspace). That is intended — a
+subagent is not an isolation boundary, and the parent delegated the work.
+Isolation applies between sessions created in different workspaces.
+
+**Wiring note.** These five tools must be inserted as a **child of the
+`optional-session-search` group**, not as a sibling:
+
+```yaml
+- id: optional-session-search
+  insert:
+    - id: workspace-vfs-session
+      name: dsh-workspace-vfs/tools-session
+```
+
+That group declares `isolate: { sessionQuery: true }`, so the
+`sessionQuery` service exists **only inside it**; a plugin registered outside
+the group can never inject one and its `apply` would never run.
+
+## Installing
+
+> **Quit DSH completely first.** The profile patch is hot-reloaded, and a hot
+> reload of core fibers can permanently kill `sessionController`
+> (`gateway/service-unavailable`, turns stuck forever) — see
+> [deepseek-harness discussion #11492](https://github.com/deepseek-ai/deepseek-harness/discussions/11492).
+> The GUI plugin manager's hot "enable" has the same problem.
+
+```
+1. tray -> Quit, and check that no "DeepSeek Harness.exe" process is left
+2. double-click INSTALL.cmd   (or: node tools/install.mjs)
+3. start DSH
+```
+
+`INSTALL.cmd` is one transaction, and it refuses to run while DSH is up:
+
+1. backs up `package.json`, `pnpm-lock.yaml` and `cordis.patch.yml`;
+2. declares the package as a **profile dependency** (`pnpm add link:<this dir>`)
+   and links it into `node_modules`;
+3. **imports every entry point from the profile** and aborts if one fails;
+4. only then writes the managed block into `cordis.patch.yml`.
+
+```
+node tools/install.mjs --check    # verify only, change nothing
+node tools/profile-patch.mjs status
+node tools/profile-patch.mjs enable      # rewrite a stale block
+node tools/profile-patch.mjs disable     # back to the stock providers
+node tools/profile-patch.mjs verify
+```
+
+### Why it is a dependency and not a bundle
+
+This used to be installed by copying the package into
+`node_modules\dsh-workspace-vfs` and appending a bundle patch. That failed
+twice, and the second failure was an outage:
+
+* the copy was **not** in `package.json`, so it was an *extraneous* package;
+* any pnpm run in the profile reconciles `node_modules` against the manifest and
+  **deletes extraneous packages** — installing an unrelated plugin in the GUI did
+  exactly that;
+* the profile patch still disabled `fs-sandbox`, and the replacement it named no
+  longer existed, so DSH started with **no `ctx.fs` at all**: sessions could not
+  be opened.
+
+Two independent guards now make that impossible:
+
+* the package is a declared `link:` dependency, so pnpm keeps it;
+* every row of the managed block is gated with `!!js`, e.g.
+
+  ```yaml
+  - id: fs-sandbox
+    disabled: !!js 'process.getBuiltinModule("node:fs").existsSync("<profile>/node_modules/dsh-workspace-vfs/package.json")'
+  ```
+
+  If the package is missing, the probe is `false`, the stock providers stay
+  enabled, and the plugin is simply inactive. Losing the plugin costs you the
+  plugin, not the app.
+
+The package deliberately does **not** declare `dsh.bundle` any more, so the
+Plugins page cannot enable it a second time: a second, ungated copy of these
+rows would double-register the `fs` provider.
+
+## Storage
+
+```
+~/.dsh/storages/dsh-workspace-vfs/
+  workspaces.json      grants, mounts, anchors
+  overlay/<wsId>/      the virtual write layer
+  state/<wsId>/        tombstones and base fingerprints
+  scratch/<wsId>/<run> controlled runner scratch (deleted after each run)
+  audit.log            JSONL: creates, grants, runs, commits, skipped writes,
+                       cross-workspace session reads
+```
+
+## The access chain
+
+A workspace is writable by default. It can also be **read-only**, in which case
+every write that goes through `ctx.fs` fails with
+
+```
+FS_PERMISSION_DENIED: workspace access is read-only: /notes.md
+  (switch it back with the workspace_access tool or the permissions panel)
+```
+
+while reads, listings, `session_search` and the chat tools keep working.
+
+The level is a **chain**, not a switch:
+
+* `access` on the workspace record is the **base**. Only a person changes it,
+  from the permissions panel; doing so clears the temporary chain.
+* A switch away from the base **pushes** a frame; a switch back towards it
+  **pops** one. Reverting is therefore LIFO, one level per step, and every frame
+  remembers who pushed it, for which session, and why.
+* **The base is the ceiling.** No agent-initiated switch may leave the effective
+  level above the base. Lowering is free; raising above the base asks the user
+  through the host approval service and still ends with the turn.
+* **A temporary switch ends with the turn.** The service listens for
+  `turn/end` and drops every frame that session pushed, so an elevation cannot
+  outlive the work that needed it.
+
+The agent-facing half is the `workspace_access` tool (`mode`, `action`,
+`reason`), and it only ever addresses **the caller's own workspace** — an agent
+must not be able to change what another workspace may do.
+
+```
+workspace_access({ mode: 'read' })                    -> free, one turn
+workspace_access({ mode: 'write', reason: '...' })     -> approval if above base
+workspace_access({ action: 'revert' })                -> unwind one frame
+```
+
+### Adopting a workspace
+
+A workspace enters this plugin the first time a path inside it is resolved
+through `ctx.fs` — except that `GET /state` now also adopts every workspace the
+host registry lists, so a folder created by the sidebar appears in the panel and
+in the grant lists immediately instead of after someone touches it.
+
+Adoption decides the world from two facts: when the host created the workspace,
+and whether the folder already holds files. A folder with content becomes a
+**host passthrough** (the plugin sees exactly what is on disk); an empty one
+becomes a virtual world.
+
+### Deleting a workspace
+
+DSH's own workspace list is the authority on which workspaces exist. Deleting a
+workspace there sends this plugin no event, so the route table reconciles on
+every `GET /dsh-workspace-vfs/state`: every row the registry no longer lists is
+dropped from `workspaces.json`, and grant references to it are stripped from the
+workspaces that remain (audited as `workspace-pruned` / `grants-pruned`).
+
+The reconcile refuses to act on a registry that looks unusable — absent, not an
+array, empty, or sharing no id with the table — so a half-loaded list can only
+cost a stale row, never a deleted workspace.
+
+The anchor directory and `overlay/<id>/` are **not** touched: delete them
+yourself once you are sure the overlay content is not needed.
+
+## The client half
+
+`client.js` fills the `sidebar.workspaces` slot, so the sidebar is a tree of
+workspaces derived from directory ancestry. Two surfaces beyond the tree:
+
+* **Create sub-workspace dialog**: name, then
+  * **mount buttons** (`挂载目录（只读）` / `挂载目录（覆盖写）`) that call the
+    host directory picker and queue a mount;
+  * **谁能读我** (`readableBy`) and **我能读谁** (`canRead`) checkbox lists over
+    the registered workspaces, plus a direction summary;
+  * the parent is always granted read access to the new child;
+  * a nested row is labelled with the workspace's **title**, falling back to its
+    path segment below the parent only when it has none — otherwise a workspace
+    named `demo2` over the folder `test2` would keep reading "test2";
+  * **物理磁盘创建** (the footer button) registers an existing folder from the
+    physical disk instead, picking it with the system dialog. It builds no mount
+    and no grant — the content is whatever is on disk — and it is **human only**:
+    it calls the host's own workspace-create gateway, and `POST /create` rejects
+    a `path` so an agent can only ever create a virtual child by name. A folder
+    that already holds files is adopted as a **host passthrough** — no overlay,
+    no commit, the workspace is exactly what is on the disk — while an empty one
+    becomes a virtual world. The folder supplies only the path: the name typed
+    in the dialog is applied as the workspace title before the session that
+    adopts it opens, and `/state` shows the registry's title so a rename made
+    anywhere else shows up too.
+* **Permissions and mounts panel** (workspace row menu, `权限与挂载`): edit the
+  mount list and both grant lists, see the overlay diff, and **commit** it into
+  the anchor directory or **discard** it.
+
+The bundle reuses the sidebar's own design tokens, and is a derived work of
+`dsh-workspace-nest` (MIT); see the attribution below.
+
+## Attribution
+
+`client.js` is derived from the browser bundle of
+[dsh-workspace-nest](https://github.com/CIBUDAYI3906/dsh-workspace-nest) (MIT,
+Copyright its authors): the nested-tree derivation, row actions, search and
+dialog scaffolding come from there. This package adds the mount picker, the
+grant selectors, the permissions panel, the session-query replacements and
+every host-side module.
+
+## Honest limits
+
+* **`glob` and `grep` are not isolated.** See 隔离边界 above: the agent preset
+  owns them in a per-session scope and shadows this package's global
+  registration. Their output is host absolute paths and they can walk into a
+  parent workspace.
+* A plugin that calls `node:fs` directly bypasses `ctx.fs` and is not
+  intercepted. That is recorded in the audit log when it is visible at all;
+  see the design note on soft enforcement.
+* The shell, subprocess, pwsh and tool-executor rows are **stock**: the PTC
+  tool runtime spawns `run_code`'s worker through them, and replacing them
+  makes `run_code` fail with `PTC runtime bootstrap is unavailable`. Commands
+  therefore run on the host, not in the virtual world.
+* The runner is **unconfined** without a sandbox: a child process can write
+  outside its scratch directory. Every run is audited with `unconfined: true`
+  and the UI warns about it.
+* The package is installed as a `link:` to the source directory. Move or delete
+  that directory and the plugin deactivates itself (the gates in the block turn
+  it off); re-run `INSTALL.cmd` from the new location to bring it back.
+* Workspaces created before the plugin was installed keep host behaviour
+  (`host: true`), so nothing they could read before changes — and so does any
+  folder adopted with files already in it (a folder picked by "物理磁盘创建",
+  or one the plugin simply had not seen yet), because a virtual world would
+  hide everything that is already on the disk. A host workspace
+  owns no virtual world, so nothing may read *it* through the matrix — but a
+  host workspace may still read a virtual child it was granted.
+* Session search only sees sessions whose cwd is a readable workspace **root**
+  (see Session history).
+* No symlink semantics, no permissions bits, no inotify: the mount table and
+  the matrix are the boundary.
+
+## Tests
+
+106 assertions, no framework:
+
+```sh
+node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain
+node test/shell.mjs     # virtual shell
+node test/runner.mjs    # controlled runner
+node test/smoke.mjs     # service + ctx.fs integration, access enforcement
+node test/session.mjs   # session-access policy, plugin shape, and every
+                        # tool's execute() against the real result shapes
+node test/client.mjs    # client bundle shape
+```

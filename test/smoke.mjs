@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { WorkspaceVfs } from '../index.js'
+import { WorkspaceFileSystem } from '../plugin/fs.js'
+
+let passed = 0, failed = 0
+const failures = []
+async function test(name, fn) {
+  try { await fn(); passed++; console.log('  ok   ' + name) }
+  catch (error) { failed++; failures.push({ name, error }); console.log('  FAIL ' + name + ' :: ' + error.message) }
+}
+
+const base = await mkdtemp(join(tmpdir(), 'wsvfs-smoke-'))
+const provided = new Map()
+const services = new Map()
+const ctx = {
+  get(name) { return services.get(name) },
+  provide(name, value) { provided.set(name, value); services.set(name, value) },
+  logger: { warn() {}, info() {} },
+}
+services.set('workspaceRegistry', { list() { return registryRows }, create: async () => ({ id: 'x', path: '/' }) })
+const registryRows = []
+
+const svc = new WorkspaceVfs(ctx, { root: join(base, 'storage') })
+ctx.provide('workspaceVfs', svc)
+await svc.ready
+
+const parentAnchor = join(base, 'proj')
+const childAnchor = join(base, 'proj', 'sub')
+await mkdir(childAnchor, { recursive: true })
+registryRows.push({ id: 'w-parent', path: parentAnchor, title: 'proj', createdAt: '2026-01-01T00:00:00.000Z' })
+registryRows.push({ id: 'w-child', path: childAnchor, title: 'sub', createdAt: '2026-01-01T00:00:00.000Z' })
+svc.installedAt = '2025-01-01T00:00:00.000Z'
+
+await test('registers parent and child with the parent default grant', async () => {
+  await svc.register({ id: 'w-parent', anchor: parentAnchor, title: 'proj' })
+  await svc.register({ id: 'w-child', anchor: childAnchor, title: 'sub', parentId: 'w-parent' })
+  assert.equal(svc.canRead('w-parent', 'w-child'), true)
+  assert.equal(svc.canRead('w-child', 'w-parent'), false)
+})
+
+const provider = new WorkspaceFileSystem(ctx, {})
+ctx.provide('fs', provider)
+
+await test('relative writes land in the child overlay, not on disk', async () => {
+  const target = await provider.resolve('notes.md', { cwd: childAnchor })
+  await provider.writeText(target, '# hello')
+  const read = await provider.resolve('notes.md', { cwd: childAnchor })
+  assert.equal(await provider.readText(read), '# hello')
+  const { readdir } = await import('node:fs/promises')
+  assert.deepEqual(await readdir(childAnchor), ['.dsh-workspace-vfs'])
+})
+
+await test('the parent reads the child through a delegated read-only target', async () => {
+  const target = await provider.resolve(join(childAnchor, 'notes.md'), { cwd: parentAnchor })
+  assert.equal(target.wsId, 'w-child')
+  assert.equal(target.vpath, '/notes.md')
+  assert.equal(target.readonly, true)
+  assert.equal(await provider.readText(target), '# hello')
+})
+
+await test('a virtual path keeps the caller spelling, so a mixed-case mount resolves', async () => {
+  // Regression: slicing the lower-cased copy of the path handed every consumer
+  // "/mnt/_websession/..." and a mount named "_WebSession" stopped resolving
+  // ("no such mount") even though the caller typed the right case.
+  const { mkdir: mk, writeFile: wf } = await import('node:fs/promises')
+  const share = join(base, 'Shared')
+  await mk(share, { recursive: true })
+  await wf(join(share, 'Doc.md'), '# doc')
+  await svc.setMounts('w-child', [{ id: 'm1', name: 'Shared', hostPath: share, mode: 'read' }])
+  const target = await provider.resolve(join(childAnchor, 'mnt', 'Shared', 'Doc.md'), { cwd: parentAnchor })
+  assert.equal(target.wsId, 'w-child')
+  assert.equal(target.vpath, '/mnt/Shared/Doc.md')
+  assert.equal(target.readonly, true)
+  assert.equal(await provider.readText(target), '# doc')
+  await svc.setMounts('w-child', [])
+})
+
+await test('the child cannot read the parent', async () => {
+  // An unreadable anchor is navigable but not readable: the child sees "not
+  // found", never the parent's bytes.
+  let caught
+  try { await provider.resolve(join(parentAnchor, 'anything'), { cwd: childAnchor }) } catch (error) { caught = error }
+  assert.ok(caught)
+  assert.equal(caught.code, 'FS_NOT_FOUND')
+})
+
+await test('peer writes are refused', async () => {
+  const target = await provider.resolve(join(childAnchor, 'notes.md'), { cwd: parentAnchor })
+  let caught
+  try { await provider.writeText(target, 'nope') } catch (error) { caught = error }
+  assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+})
+
+await test('commit writes the overlay into the anchor', async () => {
+  const result = await svc.commit('w-child')
+  assert.equal(result.written, 1)
+  const { readFile } = await import('node:fs/promises')
+  assert.equal(await readFile(join(childAnchor, 'notes.md'), 'utf8'), '# hello')
+})
+
+await test('read-only sandbox policy refuses writes', async () => {
+  const target = await provider.resolve('blocked.md', { cwd: childAnchor })
+  let caught
+  try { await provider.writeText(target, 'x', undefined, undefined, { mode: 'read-only' }) } catch (error) { caught = error }
+  assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+})
+
+
+await test('processPathFromHostPath maps absolute host paths into the execution world', async () => {
+  const mapped = provider.processPathFromHostPath('D:\\Program Files\\DeepseekHarnessInstallDIR\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-ptc-runtime-node\\lib\\process.js')
+  assert.equal(mapped, 'D:/Program Files/DeepseekHarnessInstallDIR/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js')
+  assert.equal(provider.processPathFromHostPath('relative/path'), undefined)
+})
+
+await test('a host-backed target exposes its host path to subprocesses', async () => {
+  const target = await provider.resolve('D:\\Windows\\win.ini', { cwd: parentAnchor })
+  assert.ok(target.hostPath !== undefined)
+  assert.equal(provider.processPath(target).replaceAll('\\', '/').toLowerCase(), 'd:/windows/win.ini')
+  assert.equal(provider.fileUrl(target).toLowerCase(), 'file:///d:/windows/win.ini')
+  assert.equal(provider.contains(target, target), true)
+})
+
+await test('a virtual target keeps its virtual process path', async () => {
+  const target = await provider.resolve('fresh.md', { cwd: childAnchor })
+  assert.equal(target.hostPath, undefined)
+  assert.equal(provider.processPath(target).split(String.fromCharCode(92)).join('/').toLowerCase().endsWith('/proj/sub/fresh.md'), true)
+})
+
+await test('host-backed writes reach the disk', async () => {
+  // Outside every workspace: the temp parent, so the probe does not depend on
+  // any particular machine's layout.
+  const outside = join(dirname(base), 'wsvfs-host-write-probe-' + String(process.pid) + '.txt')
+  const target = await provider.resolve(outside, { cwd: parentAnchor })
+  await provider.writeText(target, 'host write')
+  const { readFile } = await import('node:fs/promises')
+  assert.equal(await readFile(outside, 'utf8'), 'host write')
+  await provider.deleteFile(target)
+  await rm(outside, { force: true })
+})
+
+await test('a host-backed parent may read its virtual child when granted', async () => {
+  await svc.store.mutate(db => { db.workspaces.legacy = { anchor: join(base, 'legacy'), host: true, title: 'legacy', mounts: [], grants: { canRead: [], readableBy: [] } } })
+  assert.equal(svc.canRead('legacy', 'w-child'), false)
+  await svc.grant('legacy', 'w-child')
+  assert.equal(svc.canRead('legacy', 'w-child'), true)
+  assert.equal(svc.canRead('w-child', 'legacy'), false)
+})
+
+
+await test('a workspace anchor is navigable but not readable', async () => {
+  const anchorTarget = await provider.resolve(parentAnchor, { cwd: childAnchor })
+  const info = await provider.stat(anchorTarget)
+  assert.equal(info.type, 'directory')
+  let caught
+  try { await provider.listDir(anchorTarget) } catch (error) { caught = error }
+  assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+})
+await test('an adopted folder that already has files stays on the physical disk', async () => {
+  // The sidebar's "physical disk create" picks an existing folder. Adopting it
+  // as a virtual world would show an empty workspace and hide everything in it,
+  // so content on disk wins over the "created after install" rule.
+  const { mkdir: mk, writeFile: wf, readFile } = await import('node:fs/promises')
+  const physical = join(base, 'picked-physical')
+  await mk(physical, { recursive: true })
+  await wf(join(physical, 'existing.md'), '# from disk')
+  registryRows.push({ id: 'w-picked', path: physical, title: 'picked', createdAt: '2026-06-01T00:00:00.000Z' })
+  const owner = await svc.workspaceForPath(physical)
+  assert.equal(owner.wsId, 'w-picked')
+  assert.equal(svc.store.get('w-picked').host, true)
+  const target = await provider.resolve(join(physical, 'existing.md'), { cwd: physical })
+  assert.ok(target.hostPath !== undefined, 'a host target exposes its host path')
+  assert.equal(await provider.readText(target), '# from disk')
+  await provider.writeText(target, '# changed on disk')
+  assert.equal(await readFile(join(physical, 'existing.md'), 'utf8'), '# changed on disk')
+})
+
+await test('an adopted folder with nothing in it becomes a virtual world', async () => {
+  const { mkdir: mk } = await import('node:fs/promises')
+  const empty = join(base, 'picked-empty')
+  await mk(empty, { recursive: true })
+  registryRows.push({ id: 'w-empty', path: empty, title: 'empty', createdAt: '2026-06-01T00:00:00.000Z' })
+  const owner = await svc.workspaceForPath(empty)
+  assert.equal(owner.wsId, 'w-empty')
+  assert.equal(svc.store.get('w-empty').host, false)
+  const target = await provider.resolve(join(empty, 'fresh.md'), { cwd: empty })
+  assert.equal(target.hostPath, undefined)
+})
+
+await test('a read-only workspace refuses writes and keeps reading', async () => {
+  await svc.setBaseAccess('w-child', 'read')
+  assert.equal(svc.baseAccessOf('w-child'), 'read')
+  assert.equal(svc.accessOf('w-child'), 'read')
+  const readTarget = await provider.resolve('notes.md', { cwd: childAnchor })
+  assert.equal(await provider.readText(readTarget), '# hello')
+  const writeTarget = await provider.resolve('blocked-by-access.md', { cwd: childAnchor })
+  let caught
+  try { await provider.writeText(writeTarget, 'nope') } catch (error) { caught = error }
+  assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+  assert.match(caught.message, /workspace access is read-only/)
+  await svc.setBaseAccess('w-child', 'write')
+  assert.equal(svc.accessOf('w-child'), 'write')
+})
+
+await test('a temporary deviation unwinds in order and expires with its session', async () => {
+  // Lowering is free and pushes a frame.
+  const down = await svc.switchAccess('w-child', 'read', { by: 'agent', sessionId: 's-turn-1', reason: 'testing' })
+  assert.equal(down.kind, 'push')
+  assert.equal(svc.accessOf('w-child'), 'read')
+  assert.equal(svc.accessFramesOf('w-child').length, 1)
+  // Asking for the base again pops the frame rather than stacking another.
+  const back = await svc.switchAccess('w-child', 'write', { by: 'agent', sessionId: 's-turn-1' })
+  assert.equal(back.kind, 'pop')
+  assert.equal(svc.accessOf('w-child'), 'write')
+  assert.equal(svc.accessFramesOf('w-child').length, 0)
+  // A frame left over when its session's turn ends disappears.
+  await svc.switchAccess('w-child', 'read', { by: 'agent', sessionId: 's-turn-2' })
+  assert.equal(svc.accessOf('w-child'), 'read')
+  const changed = await svc.expireSessionAccess('s-turn-2')
+  assert.deepEqual(changed, ['w-child'])
+  assert.equal(svc.accessOf('w-child'), 'write')
+})
+
+await test('raising above the base needs approval', async () => {
+  await svc.setBaseAccess('w-child', 'read')
+  const denied = await svc.switchAccess('w-child', 'write', { by: 'agent', sessionId: 's-turn-3' })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.needsApproval, true)
+  assert.equal(svc.accessOf('w-child'), 'read')
+  const approved = await svc.switchAccess('w-child', 'write', { by: 'agent', sessionId: 's-turn-3', approved: true })
+  assert.equal(approved.ok, true)
+  assert.equal(approved.kind, 'push')
+  assert.equal(svc.accessOf('w-child'), 'write')
+  // ... and still ends with the turn.
+  await svc.expireSessionAccess('s-turn-3')
+  assert.equal(svc.accessOf('w-child'), 'read')
+  await svc.setBaseAccess('w-child', 'write')
+  assert.equal(svc.accessOf('w-child'), 'write')
+})
+
+await rm(base, { recursive: true, force: true })
+console.log('')
+console.log('passed=' + passed + ' failed=' + failed)
+if (failed > 0) { for (const f of failures) console.error('FAILED: ' + f.name + '\n' + f.error.stack); process.exitCode = 1 }
