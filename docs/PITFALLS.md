@@ -1,0 +1,256 @@
+# dsh-workspace-vfs 踩坑记录（2026-12-12）
+
+把 `dsh-workspace-vfs` 从"能在本机跑"改成"能装、能卸、被别的插件折腾也不会把宿主搞挂"的过程中，
+真正踩到的坑。每条按 **现象 → 原因 → 修法 → 教训** 写，方便下次直接查。
+
+配套：`ARCHITECTURE.md`（结构）、仓库 https://github.com/lsh255/dsh-workspace-vfs
+
+---
+
+## 0. 今天的故障时间线（UTC）
+
+| 时间 | 发生了什么 |
+| --- | --- |
+| 21:06:29 | 从插件页卸载 `@copylee/dsh-computer-use`，插件管理器跑 `pnpm remove` |
+| 21:06:31 | 操作 "applied"；我们的包在 node_modules 里被当 extraneous 一并删除 |
+| 21:19 | 重启 DSH → **不能发起对话**（没有 `ctx.fs`） |
+| 21:24 | 手动 discard 掉探针写入 |
+| 21:49:32 | 新加的对账逻辑第一次生效：`workspace-pruned`（删掉已删除的工作区） |
+| 22:34–22:35 | 访问链实测：降权 / 审批拒绝 / 回合结束自动回落 |
+| 23:00 | `POST /create`带`path` 被拒（人类专属闸门） |
+| 23:04 | 用「物理磁盘创建」建了 demo2（注册表 createdAt） |
+| 23:05:48 | `workspace-adopted … host:true physical:true`（惰性收养被我碰了一下才发生） |
+
+---
+
+## 1. 【最严重】node_modules 里的包会被 pnpm 删掉
+
+**现象**：重启后 DSH 起来了，但点"新对话"没反应；`node_modules/dsh-workspace-vfs` 不存在了。
+
+**原因链**（四步，缺一步都不会挂）：
+
+1. 我当初是把包目录直接 `Copy-Item`进 profile 的`node_modules`，**没有**写进 profile `package.json`的`dependencies`；
+2. 用户从插件页卸载了另一个插件 → 插件管理器执行 `pnpm remove <别的包>`；
+3. pnpm 按 manifest 对账 `node_modules`，把未声明的目录当 **extraneous** 删掉；
+4. profile patch 里 `fs-sandbox`仍是`disabled: true`，而替补文件已经没了 →
+   没有 `fs`服务 →`SessionController`的`static inject`里正好有`fs` → 它永不激活 →
+   前端发不出对话。
+
+**证据**：
+- `%APPDATA%\@deepseek-ai\dsh-desktop\plugin-operations\operations.jsonl`里 21:06:29 的`pnpm remove`；
+- `dsh-api-session-controller` 源码：`static inject = [... "fs" ...]`；
+- `audit.log` 最后一条是卸载前 20:59，之后就没有插件日志了。
+
+**修法**：用 `pnpm add link:<绝对路径>` 声明成受管依赖，`node_modules` 里只留一个 junction。
+**教训**：**node_modules 不是安装位置，manifest 才是。** 手工往 node_modules 塞东西，等于给下一个 pnpm 调用准备垃圾。
+
+---
+
+## 2. "关掉内置、换成我的"必须自带回退路径
+
+**现象**：第 1 条的后果本来可以是"插件静默失活"，结果变成了"应用不可用"。
+
+**原因**：patch 里写的是无条件 `disabled: true`。
+
+**修法**：所有 disable 都改成 `!!js` 探测替补文件是否存在：
+
+~~~yaml
+- id: fs-sandbox
+  disabled: !!js 'process.getBuiltinModule("node:fs").existsSync("<profile>/node_modules/dsh-workspace-vfs/package.json")'
+~~~
+
+写这个表达式有三条纪律：
+
+- 只用 Node 内建（`process.getBuiltinModule('node:fs').existsSync`），**不要碰 ctx、不要读环境变量**；
+- 路径用安装器写进去的绝对路径，不依赖 profile 位置推算；
+- 表达式必须**不可能抛异常**（existsSync 不会），否则 loader 在启动时炸。
+
+**验证方法**（很重要）：把包删掉，重新解析整个托管块，确认闸门全部翻回
+（`fs-sandbox disabled=false`+ 我们那几行`disabled=true`），这就是"丢包只会让插件失活"的证据。
+
+**教训**：**任何替换宿主能力的改动，都要有一条"我不在时宿主照旧"的路径。**
+
+---
+
+## 3. 写配置之前先证明配置指向的东西能用
+
+**现象**：第 1 条那次，patch 和文件不同步了整整一次启动周期。
+
+**修法**：两道闸。
+
+- `tools/profile-patch.mjs enable`：先从 profile 里 `import()` 六个入口（服务、fs、spill、tools-search、tools-session、routes），
+  任一失败就**拒绝写 patch**，并告诉你跑 `INSTALL.cmd`；
+- `tools/install.mjs`：一个事务跑完 备份 → `pnpm add link:` → import 验证 → 写托管块；
+  任一步失败自动回滚（`package.json`/`pnpm-lock.yaml`/`cordis.patch.yml`）。
+
+**教训**：**enable 的语义应该是"证明能跑"，不是"把配置改上去"。**
+
+---
+
+## 4. cordis.patch.yml 是共享文件，别人也会重写
+
+**现象**：`profile-patch.mjs status`突然报`PRESENT but stale`，但块明明没变。
+
+**原因**：`dsh-windows-mcp` 写自己的桥接行时，用 YAML Document **整份重新序列化**，
+把我们的 `binaries: [git, node]`改写成`binaries: [ git, node ]`。
+按字节比较 → 判定 stale → 若照做就会两边无限互改。
+
+**修法**：`tools/patch-block.mjs`里加`sameBlock()`：保留缩进，其余空白归一后比较；
+只比"意思"，不比"字节"。顺带确认了它重新序列化后我们的 `!!js` 和注释都还在。
+
+**教训**：**共享文件不要按字节判等；也不要假设只有你在写它。**
+
+---
+
+## 5. `sessionQuery` 在一个 isolate group 里
+
+**现象**：把 5 个会话工具替换掉之后，插件 `apply` 根本不执行 / 注入不到服务。
+
+**原因**：`dsh-experimental-session-search` 的 bundle patch 是：
+
+~~~yaml
+- insert:
+    - id: optional-session-search
+      name: cordis:group
+      group: true
+      isolate:
+        sessionQuery: true
+      config:
+        - id: optional-session-query-sqlite   # openAt: first-search
+        - id: optional-tool-session-query
+~~~
+
+`isolate`意味着`sessionQuery`**只在这个组内存在**。顶部另有一个`session-query-sqlite`，
+但配置是 `openAt: never`（搜索关着）。所以：
+
+- 替换行的写法必须是 **组内子行**：`- id: optional-session-search`+`insert:`；
+- 写兄弟行则永远注入不到，`apply` 不会跑。
+
+**教训**：**注入失败先看 isolate，不要先怀疑自己的代码。**
+
+---
+
+## 6. 路径大小写：vpath 必须从原拼写切
+
+**现象**：从父/同级工作区按绝对路径访问 `…\websession\mnt\_WebSession\x`→`no such mount: /mnt/_websession/x`。
+
+**原因**：`workspaceForPath()` 为了大小写无关匹配，把路径转小写后**用小写副本切出 vpath**，
+于是 `_WebSession`变`_websession`，挂载名对不上。
+
+**隐蔽之处**：相对路径（`mnt/_WebSession/x`）是好的，只有"跨工作区 + 绝对路径 + 名字带大写"才炸。
+
+**修法**：匹配用 ``lowercase` 副本，切 vpath 用**调用方原始拼写**：
+
+~~~js
+const normalized = hostPath.replaceAll('\\', '/')
+const haystack = normalized.toLowerCase()
+…
+const rel = haystack === best.needle ? '/' : normalized.slice(best.needle.length)
+~~~
+
+**教训**：**比较可以忽略大小写，返回值不能。**
+
+---
+
+## 7. 会话身份 ≠ 当前工作目录
+
+**现象**：以为"派个子代理进子工作区"就能验证子工作区的会话权限，结果不是。
+
+**原因**：`subagent({ cwd })`只改**工作目录**（文件权限用它）；会话头里的`cwd` 仍是父会话的。
+所以子代理在 `vfs-demo`里干活，读父会话的对话依然是"同工作区"→ 允许，且**不写**`session-cross-read` 审计。
+
+**修法**：接受这个语义并写进文档。要测"子工作区读不到父会话"，得有一个**真正属于那个工作区**的会话（UI 里新建）。
+
+**教训**：**别把文件权限的心智模型套到会话权限上。**
+
+---
+
+## 8. 收养是惰性的 → 面板里"看不见"
+
+**现象**：用「物理磁盘创建」建完工作区，插件面板里根本没有它，文件也"看不见"。
+
+**原因**：工作区只在**某个路径第一次经过 `ctx.fs` 解析**时才登记进插件表。
+刚建好的工作区没人碰过 → `/state` 没有它 → 权限面板、授权列表都不会出现。
+
+**修法**：`/state`每次读时先`adoptMissing()`，把注册表里所有工作区收养一遍；
+配合已有的 `reconcile()`（删掉注册表里已不存在的），表就始终镜像宿主。
+
+**教训**：**"没出现"和"没有权限"是两件事，先确认数据在不在表里。**
+
+---
+
+## 9. 嵌套行标签用的是路径尾段
+
+**现象**：工作区标题改成 `demo2`、注册表和 `/state`都是`demo2`，侧栏还显示 `test2`。
+
+**原因**：nest 传下来的 `const label = trail === void 0 ? view.title : tailBelow(trail, path)`。
+嵌套行永远取**路径尾段**，`view.title` 根本没被用上 —— 所以改标题永远不生效。
+
+**修法**：`workspaceLabel(view, trail)`：title 优先，路径尾段只做兜底；两个渲染点（树 + 搜索结果）统一用它。
+
+**教训**：**改名类需求要先清点"这个值有几个显示来源"。**
+
+---
+
+## 10. 空目录 vs 有内容的目录
+
+**现象**："物理磁盘创建"选了一个**已有文件**的文件夹，结果工作区是空的，文件全看不见。
+
+**原因**：虚拟/宿主只按 `createdAt > installedAt` 判断。picker 刚创建 → 判成"新" → 虚拟世界 →
+而虚拟世界的 `/` 是 overlay，磁盘上的文件一个都不显示。
+
+**修法**：收养时多看一个事实——目录里除标记外还有没有东西：
+
+~~~js
+const isNew = createdAt > installedAt
+const physical = await hasOwnContent(record.path)
+const host = !isNew || physical
+~~~
+
+只影响**首次收养**：commit 过的虚拟工区锚点里也有文件，但它已在表里，不会被翻成宿主。
+
+**教训**：**判据要基于用户能看见的事实（有没有东西），不是内部时间戳。**
+
+---
+
+## 11. 小坑速查
+
+| 现象 | 原因 | 修法 |
+| --- | --- | --- |
+| `Cannot read properties of undefined (reading 'header')`|`traceSession()`的`target`是 SessionRecord，不是 lineage 节点 |`trace.target.header.id`，只有 descendants 才有嵌套 `session` |
+| `ERR_UNSUPPORTED_ESM_URL_SCHEME: protocol 'c:'`| Windows 绝对路径直接当 import specifier | 用`file:///C:/…` |
+| `status`误报 stale | 字节比较 |`sameBlock()` 语义比较 |
+| `dst\lib\lib`多一层 |`Copy-Item src\lib dst\lib -Recurse`会嵌套 | 复制内容要`src\lib\*` |
+| `installedAt`每次启动都在变 |`normalizeTable()`重建表时丢字段 | 保留`installedAt` |
+| agent 升权"没人问" | 无 answerer 时批准 fail-closed（`rejected`/`unavailable`） | 明确失败并保持低权限 |
+| `run_code`里调不到`mcp__windows__*` | PTC 工具映射不含 MCP 桥接工具；`windows_desktop` reveal 返回空 | 桌面自动化只能由顶层 agent 直接调用 |
+| 中文系统下判断 DSH 是否在跑 | `Get-Process`名字带空格 |`tasklist /FI "IMAGENAME eq DeepSeek Harness.exe" /NH`，按名字子串判断 |
+| 我们的路由能裸调、插件路由 401 | 我们走 `ctx.webServer.register({kind:'prefix'})`；typert 网关有鉴权 | 需要鉴权的动作别放裸路由 |
+
+---
+
+## 12. 可复用的排查套路
+
+1. **先看数据**：`GET /dsh-workspace-vfs/state`→`workspaces.json`→`~/.dsh/storages/workspace.json`（宿主注册表）→ 磁盘。
+   三处对账，"谁少了谁多了"通常一眼就看出来。
+2. **再看服务**：`ctx.get('xxx')` 是否存在、`audit.log` 有没有对应事件、`plugin-operations/operations.jsonl` 有没有人和你抢着改 profile。
+3. **看边界**：patch 的 `disabled`/`insert`、group 的 `isolate`、插件的 `inject` 列表。
+4. **最小复现**：一个子代理 + 精确 prompt + 只读动作，比在界面上点十次可靠。
+5. **改动前留证据**：备份 patch、写审计、留 `.bak-`。
+6. **别在应用运行时改 profile patch**：见下。
+
+---
+
+## 13. 一条必须写死的纪律
+
+> **不要在 DSH 运行时手改 `cordis.patch.yml`，也不要用插件页的"热启用"。**
+
+理由：[discussion #11492](https://github.com/deepseek-ai/deepseek-harness/discussions/11492)——
+核心 fiber 热重载可能永久废掉 `sessionController`（`gateway/service-unavailable`，回合永远卡住）。
+
+今天的实测补充（边界更清楚）：
+
+- **新增一行无关的插件**（例如 dsh-windows-mcp 写自己的桥接行）热写是**安全**的，
+  我们的托管块原样保留、`!!js` 和注释都在；
+- **重复注册同一个 service / 同名工具**才会炸（`service "fs" has been registered`、`tool already registered`）；
+- 所以：自己的块要幂等、只写自己标记区间内、并且**改动还是走离线**。

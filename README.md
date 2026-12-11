@@ -2,6 +2,8 @@
 
 Workspace nesting with an explicit read matrix, over a virtual filesystem.
 
+> 开发者文档：[架构](docs/ARCHITECTURE.md) · [踩坑记录](docs/PITFALLS.md) · [交接页](docs/HANDOVER.md)
+
 Inspired by [dsh-workspace-nest](https://github.com/CIBUDAYI3906/dsh-workspace-nest)
 (MIT) for the sidebar tree, and by [Mirage](https://github.com/strukto-ai/mirage)
 for the capability model: a workspace is a set of mounts plus a permission

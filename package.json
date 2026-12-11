@@ -30,6 +30,7 @@
     "lib",
     "plugin",
     "tools",
+    "docs",
     "cordis.patch.yml",
     "INSTALL.cmd",
     "README.md",

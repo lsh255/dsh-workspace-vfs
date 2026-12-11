@@ -1,0 +1,362 @@
+# dsh-workspace-vfs 架构
+
+用**虚拟文件系统 + 显式读矩阵**替换 DSH 的工作区语义。
+仓库：https://github.com/lsh255/dsh-workspace-vfs ·
+踩坑记录见同目录 `PITFALLS.md`
+
+---
+
+## 1. 它是什么 / 不是什么
+
+**是**：一个 cordis 插件包，做三件事
+
+1. 把"工作区"从"一个目录"变成"一个世界 + 一张权限表"；
+2. 用 `ctx.fs` 缝把每个工作区投影成 virtual world（overlay 写、只读挂载、peer 只读视图）；
+3. 让**会话历史**也走同一张权限表。
+
+**不是**：沙箱。`bash`/`pwsh`/`run_code` 仍是宿主，见 §14。
+
+---
+
+## 2. 模块地图
+
+| 文件 | 职责 | 关键导出 |
+| --- | --- | --- |
+| `index.js`| 服务本体：表、世界缓存、收养、访问链、审计 |`WorkspaceVfs`, `apply()` |
+| `lib/paths.js`| 虚拟路径规范化 / 双向映射 |`normalizeVPath` `toVirtual` `toHost` `isInsideVPath` |
+| `lib/grants.js`| 读矩阵：两向拼写归一成有向边、非传递 |`canRead` `grantRead` `revokeRead` `applyParentDefault` `edgeMap` |
+| `lib/access.js`| 访问链纯策略：等级、帧、逐级、LIFO、天花板 |`planSwitch` `effectiveAccess` `expireSessionFrames` |
+| `lib/registry-prune.js`| 与宿主注册表对账的纯计划 |`planPrune` `applyPrune` |
+| `lib/session-access.js`| 会话权限纯策略 |`verdictFor` `readableCwdsOf` `describeCaller` |
+| `lib/vfs.js` | 世界实现：`World`（虚拟）/ `HostWorld`（直通） | `World` `HostWorld` `VfsError` |
+| `lib/overlay.js`| 写层：文件 + 墓碑 + 指纹 |`Overlay` |
+| `lib/store.js`| workspaces.json 原子读写 |`Store` `normalizeTable` |
+| `lib/runner.js`| 受控子进程（白名单、超时、回收） |`Runner` |
+| `lib/audit.js`| JSONL 审计 |`AuditLog` |
+| `plugin/fs.js`| **替换`ctx.fs`**：解析 + 守卫 + 进程路径映射 | `WorkspaceFileSystem` |
+| `plugin/routes.js`| 客户端用的 HTTP 路由 + 对账 |`apply()` |
+| `plugin/tools-access.js`|`workspace_access`工具 |`apply()` |
+| `plugin/tools-session.js`| 重注册 5 个会话工具（矩阵授权） |`apply()` |
+| `plugin/tools-search.js`| glob/grep 的虚拟实现（当前被 preset 遮蔽，见 §14） |`apply()` |
+| `plugin/spill.js`| 把溢出文件落进工作区 |`apply()` |
+| `client.js`| 侧栏树 + 三个对话框 |`dsh.client` bundle |
+| `tools/install.mjs` | 离线安装事务（备份/装依赖/验证/写块） | — |
+| `tools/profile-patch.mjs` | 离线开关（status/verify/enable/disable） | — |
+| `tools/patch-block.mjs`| 托管块的唯一生成器 + 语义比较 |`buildBlock` `sameBlock` |
+| `tools/verify.mjs`| 从 profile 真实 import 全部入口 |`verifyInstalled` |
+
+---
+
+## 3. 数据模型
+
+### 3.1 持久化 `~/.dsh/storages/dsh-workspace-vfs/workspaces.json`
+
+| 字段 | 含义 |
+| --- | --- |
+| `anchor` | 工作区根目录的**宿主**绝对路径（唯一寻址方案，见 §5） |
+| `title` | 显示名；DSH 注册表是最终权威（`/state` 以注册表为准） |
+| `host` | true = 宿主直通（读写真实磁盘）；false = 虚拟世界 |
+| `mounts[]`|`{id,name,hostPath,mode:'read'\|'overlay'}` |
+| `grants`|`{canRead:[], readableBy:[]}`，两个拼写同一张有向图 |
+| `access`|`'read' \| 'write'`，访问链的**基础档**；缺省 = write |
+| `overlay.epoch` | overlay 代数（提交/丢弃后重置） |
+| `installedAt` | 表级：插件首次安装时刻，用于判定"legacy 工作区" |
+
+### 3.2 纯内存
+
+| 结构 | 含义 | 生命周期 |
+| --- | --- | --- |
+| `service.worlds`|`wsId → World/HostWorld`缓存 |`invalidate()` 时丢弃 |
+| `service.accessFrames`|`wsId → [frame…]` 临时访问帧（LIFO） | 进程内；回合结束清 |
+
+frame 形状：`{to, from, by, sessionId, reason, createdAt, approved}`
+
+### 3.3 磁盘布局
+
+~~~
+~/.dsh/storages/dsh-workspace-vfs/
+  workspaces.json                表
+  overlay/<wsId>/files/…        虚拟写层
+  state/<wsId>/overlay.json     墓碑 + 基准指纹
+  scratch/<wsId>/<run>/         受控 runner 的临时目录（每轮删）
+  audit.log                     JSONL 审计
+~~~
+
+### 3.4 审计事件（`audit.log`）
+
+`workspace-adopted`（含 `host`/`physical`）、`workspace-created`、`workspace-pruned`、
+`grants-set`、`grants-pruned`、`grant`、`mounts-updated`、`access-set`、
+`access-temporary`、`access-popped`、`access-expired`、`session-cross-read`、
+`commit`、`discard`、`route-rejected`
+
+---
+
+## 4. 核心不变量
+
+| # | 不变量 |
+| --- | --- |
+| I1 | 虚拟工作区的写只进 overlay；物理磁盘只有 `commit`或`host:true` 才会变 |
+| I2 | 一个工作区一个世界：`/` = overlay，`/mnt/<name>` = 挂载，`/tmp` = 内存 |
+| I3 | **未授权 = 不存在**（`no such file`），不是"拒绝" |
+| I4 | 读矩阵单向、显式、非传递；未知 id fail-closed |
+| I5 | 跨工作区读一律只读（`target.readonly`） |
+| I6 | 宿主工作区不可被读（target 是 host 时矩阵拒绝） |
+| I7 | 访问链：**base 是天花板**；降权自由，超过 base 要批准 |
+| I8 | 临时授权活不过本回合（`turn/end` 清帧） |
+| I9 | plugin 缺席 = 宿主照旧（patch 里每一行 disable 都有 `!!js` 闸门） |
+
+---
+
+## 5. 路径解析（唯一的寻址方案）
+
+DSH 只存**宿主路径**（会话 cwd、working directory），所以虚拟世界是投影：
+`ctx.fs.resolve()` 必须返回宿主路径给子进程/PT 运行时。
+
+~~~
+caller path (绝对或相对) + cwd
+        │
+        ├─ 不在任何工作区 → HostWorld（保持 stock 行为：读/写真磁盘）
+        │
+        ├─ workspaceForPath(path)  ← 最长 anchor 前缀匹配（大小写无关），
+        │      │                      切 vpath 时用**调用方原拼写**
+        │      ├─ 同工作区 → worldFor(ws) → target（可写，除非 access=read）
+        │      ├─ 不同工作区 + canRead → 拥有者的 world，target.readonly = true
+        │      ├─ 不同工作区 + vpath === '/' → navigateOnly（可 cd，不可列/读）
+        │      └─ 否则 → FS_NOT_FOUND
+        │
+        └─ 目标字段：
+             hostPath      宿主路径（子进程、attachment 用）
+             anchor        虚拟世界锚点（processPath 回落到它）
+             readonly      跨工作区只读
+             navigateOnly  只可 stat
+             accessReadOnly 本工作区被访问链设为只读
+~~~
+
+**写入口守卫顺序**（`writeText`/`editText`/`patchText`/`deleteFile`/`moveFile`）：
+
+1. 沙箱策略（per-call `sandboxPolicy`）
+2. `accessReadOnly` → "workspace access is read-only"
+3. `readonly` → "cross-workspace read … is read-only"
+
+---
+
+## 6. 权限之一：读矩阵（grants）
+
+- 每个工作区声明 `readableBy`（谁能读我）和 `canRead`（我能读谁）；
+- 两向声明在 `edgeMap()` 里归一成同一张有向图，因此 UI 两个列表永不冲突；
+- **非传递**：A→B、B→C 不给 A→C；
+- 新建子工作区默认 `applyParentDefault()`：父读子，子读不到父；
+- 宿主工作区：不可被读（`canRead(hostTarget)` 恒假），但**可以读**被授权的虚拟目标。
+
+---
+
+## 7. 权限之二：访问链（access）
+
+**两个等级**（按宽松度排序）：`read(0) < write(1)`。只影响**写**，读不受影响。
+
+~~~
+base（持久化，只有人能改）
+  └── 临时帧栈（内存，LIFO）
+        effective = 栈顶 ?? base
+~~~
+
+规则表：
+
+| 请求 | 结果 |
+| --- | --- |
+| 目标 == 当前档 | noop |
+| 目标 == base | **pop**（回退一帧，不是压栈） |
+| 其它 | **push**；必须与当前档相邻（一次一级） |
+| push 后高于 base | 需要**用户批准**（`ctx.get('approval').request()`） |
+
+- **天花板**：`rank(to) > rank(base)` 一律要批准 → agent 不可能给自己超出 base 的权限；
+- **过期**：服务监听 `ctx.on('session/event')`的`turn/end`，丢弃该 session 压的所有帧；
+- **改 base 会清空临时链**（链是相对 base 的偏移）；
+- 工具 `workspace_access` 只能操作**调用者自己的工作区**；base 只能由人在面板里改。
+
+状态机：
+
+~~~
+base=write ──push(read)──▶ read ──pop()──▶ write ──(不可再升)──▶
+base=read  ──push(write,需批准)──▶ write ──pop()──▶ read
+~~~
+
+---
+
+## 8. 会话权限（同一张矩阵）
+
+| caller | target | 结果 |
+| --- | --- | --- |
+| 自己的会话 | — | 允许 |
+| 同工作区 | — | 允许（等价于 stock 的 cwd 相等） |
+| 被授权工作区 | — | 允许，写 `session-cross-read` 审计 |
+| 未授权 / 宿主目标 | — | `session target is outside the caller workspace` |
+| 不在任何工作区 | — | 回退到 stock 的精确 cwd 规则 |
+
+约束：`session_search` 的底层只能按 cwd 过滤，所以只覆盖**可读工作区的锚点根**；
+事件级工具（`session_event_*`）用显式 id + 工作区解析，不受此限。
+
+**身份规则**：会话身份 = `session.header.cwd`，不是当前工作目录。
+子代理进子工作区干活，会话身份仍是父会话（见踩坑 §7）。
+
+---
+
+## 9. 工作区生命周期
+
+| 入口 | 谁 | 做什么 |
+| --- | --- | --- |
+| `POST /create`| agent / UI | 在父锚点下按名字建目录 → 注册表 create →`svc.register()` → 写 grants |
+| 「物理磁盘创建」 | **仅人类** | OS 选择器 → 宿主 workspace 网关 `create({path})`（无挂载、无授权）→ 用输入名 rename |
+| 惰性收养 | 自动 | 路径第一次过 `ctx.fs`时`ensureForCwd()` |
+| 主动收养 | `/state`|`adoptMissing()`：把注册表里所有工作区收养一遍 |
+| 对账删除 | `/state`|`reconcile()`：注册表没有的行删掉 + 清悬空 grant 引用 |
+| 删除工作区 | 用户 | DSH 删注册表 → 下一次 `/state` 自动 prune；锚点/overlay 不自动删 |
+
+**收养判定**（首次登记时）：
+
+~~~
+isNew    = createdAt > installedAt        （宿主注册表时间 vs 插件首次安装）
+physical = 目录里除 .dsh-workspace-vfs 外还有东西
+host     = !isNew || physical             （宿主直通；空目录才做虚拟世界）
+~~~
+
+---
+
+## 10. 与宿主的接缝
+
+| 宿主能力 | 用途 | 缺失时 |
+| --- | --- | --- |
+| `ctx.fs`| 被替换成`WorkspaceFileSystem` | 插件缺席 → 闸门让 stock 继续工作 |
+| `workspaceRegistry` | 工作区权威列表（id/path/title/createdAt） | 对账跳过，收养不可用 |
+| `sessionQuery` | 会话搜索/读取（在 isolate group 内） | 会话工具不激活 |
+| `approval` | 升权批准 | 拿不到批准 → 拒绝升权 |
+| `webServer` | 客户端路由（`/dsh-workspace-vfs/*`，无鉴权） | 客户端功能降级为不可用 |
+| `session/event`|`turn/end` → 清理临时权限 | 临时权限会留到进程结束 |
+| `workingDirectory` | 工具侧判断调用者 cwd | 回退到 session header |
+
+---
+
+## 11. 安装与接线
+
+**为什么不是一个 bundle**：bundle 的 patch 会在每次启动被应用一次，而"替换 `fs` + 停用 stock"
+必须是**条件式**的（§4 I9）。所以改成一个受管块 + 离线安装器：
+
+- 包本身声明 `dsh.client`（客户端 roster 由 loader 扫描行 → 包 manifest 得到，与 `dsh.bundle` 无关）；
+- profile `package.json`里是`link:` 依赖（受管，pnpm 不会清）；
+- 托管块写在 profile `cordis.patch.yml`，每行都带 `!!js` 闸门；
+- `install.mjs` 四步事务：备份 → 装依赖 → **import 验证** → 写块；
+- `profile-patch.mjs enable` 也会先 import 验证，失败拒绝。
+
+托管块内容（6 行 + 1 个组内插入）：
+
+~~~yaml
+- { id: fs-sandbox,   disabled: !!js 包在 }
+- { id: spill-local,  disabled: !!js 包在 }
+- { id: tool-fs-search, disabled: !!js tools-search.js 在 }
+- { id: optional-tool-session-query, disabled: !!js tools-session.js 在 }
+- { id: optional-session-search, insert: [workspace-vfs-session] }   # 必须在组内
+- insert: [workspace-vfs, -fs, -spill, -search, -access, -routes]   # 包不在时 disabled
+~~~
+
+---
+
+## 12. 客户端
+
+- 填 `sidebar.workspaces` slot，整棵树自己渲染（nest 派生）；
+- 数据源：`useWorkspaces`的`items`（DSH 的注册表投影）；
+- 三个对话框：新建子工作区（名称 / 挂载 / 授权 / 物理磁盘创建）、权限与挂载（访问模式 / 挂载 / 授权 / diff / 提交放弃）、新建工作区（物理磁盘）；
+- 所有写操作走 `/dsh-workspace-vfs/*` 路由；"物理磁盘创建"走宿主网关（人类专属）；
+- 标签规则：`workspaceLabel(view, trail)` —— **title 优先**，路径尾段只做兜底；
+- 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档。
+
+---
+
+## 13. 测试
+
+| 文件 | 断言 | 覆盖 |
+| --- | --- | --- |
+| `test/run.mjs` | 31 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
+| `test/shell.mjs` | 11 | 虚拟 shell（未启用，保留） |
+| `test/runner.mjs` | 7 | 受控 runner（回收、超时、环境清洗、审计） |
+| `test/smoke.mjs` | 19 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 |
+| `test/session.mjs` | 26 | 会话策略 + **每个工具的 execute()** 喂真实形状 |
+| `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
+| 合计 | **105** | 无框架，纯 `node:assert` |
+
+策略：
+1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；
+2. **需要 ctx 的走 smoke**：真 `WorkspaceVfs`+ 真`WorkspaceFileSystem`；
+3. **工具要测 execute() 而不是只测注册**——今天的 `session_trace` 崩溃就是只测了注册没测执行；
+4. **bundle 里的纯函数抠出来测**（正则按签名匹配，签名变了测试会红，不会静默跳过）。
+
+---
+
+## 14. 已知缺口
+
+| 缺口 | 细节 |
+| --- | --- |
+| **glob/grep 不完全隔离** | 由 agent preset 在**会话 scope** 注册，**scoped 工具遮蔽全局**；我们的实现落在全局层被遮蔽，实际跑的是宿主 ripgrep（能读父目录、返回绝对路径）。只在 DSH 内核/preset 侧能修。 |
+| bash / pwsh / run_code 是宿主 | PTC 运行时靠它们起 worker，替换会让 `run_code` 直接不可用 |
+| runner 未沙箱 | 白名单 + 超时 + 审计，但子进程能写 scratch 之外 |
+| session_search 只覆盖锚点根 | 底层只能按 cwd 精确过滤 |
+| 子代理继承父会话身份 | 会话身份 = session cwd（§8） |
+| 锚点/overlay 不自动回收 | prune 只删表行，磁盘目录留着 |
+| 仅 Windows 验证 | 大小写、盘符、junction；POSIX 未测 |
+
+---
+
+## 15. 下一步（按优先级）
+
+**P0——把最大的洞补上**
+
+1. **glob/grep 真正走虚拟层**：
+   - 方案 A（推荐）：在 agent 创建钩子里拿 `agent.ctx.tools.register` 做 **per-session scoped 注册**，遮住 preset 的那份；
+   - 方案 B：改 `dsh-web-app/presets/cordis.patch.yml`，把 `tool-fs-search` 换成我们的实现（要维护 fork）。
+
+**P1——把现有语义做完整**
+
+2. 访问链支持三级（read → write → host），"逐级"规则已经预留；
+3. 面板里显示临时链历史（谁、为什么、哪一轮）+ 手动 pop 任意一层；
+4. `/state` 之外也做对账：`/diff`、`/grants` 写前的 stale 检查；
+5. prune 时把孤儿 overlay/state 移到 `trash/`（可恢复，不占视线）。
+
+**P2——可用性与可观测**
+
+6. 审计查询 UI（谁在什么时候读了谁的什么）；
+7. 会话导出：把某工作区的会话导出成 markdown 写进它自己的 world（现在得手写脚本）；
+8. 挂载来源校验：拒绝挂载到别的工区锚点内部（避免递归/遮蔽）；
+9. commit 冲突策略：锚点文件被外部改过时怎么办（现在直接覆盖）。
+
+**P3——跨平台**
+
+10. POSIX 适配：大小写敏感、无盘符、`/` 根路径边界；
+11. runner 接上平台沙箱（Windows 走 ACL，Linux 走 namespace）。
+
+---
+
+## 16. 调试入口
+
+~~~sh
+# 当前表 + 每个工作区的 host/access/临时帧/挂载/授权
+curl http://127.0.0.1:<port>/dsh-workspace-vfs/state
+
+# overlay 改动
+curl "http://127.0.0.1:<port>/dsh-workspace-vfs/diff?workspaceId=<id>"
+
+# 托管块与包状态（离线开关用）
+node tools/profile-patch.mjs status
+node tools/profile-patch.mjs verify
+
+# 真实 import 验证
+node tools/install.mjs --check
+~~~
+
+关键文件位置：
+
+| 内容 | 路径 |
+| --- | --- |
+| 插件表 | `~/.dsh/storages/dsh-workspace-vfs/workspaces.json` |
+| 审计 | `~/.dsh/storages/dsh-workspace-vfs/audit.log` |
+| 宿主工作区注册表 | `~/.dsh/storages/workspace.json`（`tables.workspaces`） |
+| 托管块 | `~/.dsh/profiles/desktop/cordis.patch.yml` |
+| 安装形态 | `~/.dsh/profiles/desktop/node_modules/dsh-workspace-vfs` → junction → 源码目录 |
