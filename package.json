@@ -3,6 +3,12 @@
   "version": "0.2.0",
   "description": "Nested workspaces with a virtual filesystem: explicit read grants, overlay writes, controlled runner, workspace-scoped session history",
   "license": "MIT",
+  "author": "lsh255",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lsh255/dsh-workspace-vfs.git"
+  },
+  "homepage": "https://github.com/lsh255/dsh-workspace-vfs#readme",
   "type": "module",
   "main": "./index.js",
   "exports": {
