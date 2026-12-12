@@ -105,6 +105,98 @@ function formatHit(hit, index, titles) {
   ].join('\n')
 }
 
+/** Cap on title-only hits one search reports. */
+const MAX_TITLE_HITS = 10
+/** Cap on the readable sessions whose titles one search folds (one batch read). */
+const MAX_TITLE_CANDIDATES = 300
+
+/**
+ * Compare a host path the way the read matrix does: case-insensitive, slash-normalized.
+ * @param {string} path host path.
+ * @returns {string} comparison key.
+ */
+function pathKey(path) {
+  return String(path).replaceAll('\\', '/').toLowerCase()
+}
+
+/**
+ * Sessions whose folded title contains the literal query.
+ *
+ * `searchSessions()` searches the message-content index and says nothing about
+ * the log-backed title. That leaves a real gap for the workflow this plugin
+ * documents: quote a sidebar title in another conversation and ask about it —
+ * when the title was renamed, or the model-generated title is not a verbatim
+ * substring of a message, content search alone finds nothing.
+ *
+ * The title lives in the session log, so this lists the readable corpus, keeps
+ * the caller's own session out, and folds titles for one bounded batch. Missing
+ * or failing title support degrades to no title hits instead of failing search.
+ *
+ * @param {any} ctx host context.
+ * @param {string[]} cwds readable workspace roots (the same set content search uses).
+ * @param {string} needle literal query typed by the caller.
+ * @param {Set<string>} seenIds ids already reported by the content search.
+ * @param {string | undefined} callerId the caller's own session id.
+ * @param {AbortSignal | undefined} signal cancellation.
+ * @returns {Promise<{id: string, title: string, live: boolean, persisted: boolean}[]>} title hits, in corpus order.
+ */
+async function titleHitsOf(ctx, cwds, needle, seenIds, callerId, signal) {
+  const query = String(needle ?? '').trim().toLowerCase()
+  if (query === '' || cwds.length === 0) return []
+  const service = ctx.sessionQuery
+  if (service === undefined || service === null) return []
+  if (typeof service.listSessions !== 'function' || typeof service.readTitleSnapshots !== 'function') return []
+  let records
+  try {
+    records = await service.listSessions(signal)
+  } catch {
+    return []
+  }
+  const readable = new Set(cwds.map(pathKey))
+  const candidates = (Array.isArray(records) ? records : [])
+    .filter(record => {
+      const header = record === undefined || record === null ? undefined : record.header
+      if (header === undefined || typeof header.id !== 'string') return false
+      if (header.id === callerId || seenIds.has(header.id)) return false
+      return typeof header.cwd === 'string' && header.cwd !== '' && readable.has(pathKey(header.cwd))
+    })
+    .slice(0, MAX_TITLE_CANDIDATES)
+  if (candidates.length === 0) return []
+  let snapshots
+  try {
+    snapshots = await service.readTitleSnapshots(candidates.map(record => record.header.id), signal)
+  } catch {
+    return []
+  }
+  const byId = new Map(candidates.map(record => [record.header.id, record]))
+  const hits = []
+  for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+    if (snapshot === undefined || snapshot === null || snapshot.status !== 'fulfilled') continue
+    const title = snapshot.value?.title?.title
+    if (typeof title !== 'string' || title === '' || !title.toLowerCase().includes(query)) continue
+    const record = byId.get(snapshot.sessionId)
+    if (record === undefined) continue
+    hits.push({ id: record.header.id, title, live: record.live === true, persisted: record.persisted === true })
+    if (hits.length >= MAX_TITLE_HITS) break
+  }
+  return hits
+}
+
+/**
+ * Render one title-only hit.
+ * @param {{id: string, title: string, live: boolean, persisted: boolean}} hit title hit.
+ * @param {number} index zero-based position in the whole result.
+ * @returns {string} the formatted entry.
+ */
+function formatTitleHit(hit, index) {
+  const availability = [hit.live ? 'live' : '', hit.persisted ? 'persisted' : ''].filter(value => value !== '').join(', ') || 'unavailable'
+  return [
+    String(index + 1) + '. Session ' + hit.id + ' — ' + hit.title,
+    '   Title match (no message hit); availability: ' + availability,
+    '   Read it with session_event_search({ "sessionId": "' + hit.id + '", "query": "…" }).',
+  ].join('\n')
+}
+
 export const name = 'workspace-vfs-tools-session'
 export const inject = ['tools', 'sessionQuery']
 
@@ -121,7 +213,7 @@ export function apply(ctx) {
 
   register({
     name: 'session_search',
-    description: 'Search prior sessions the caller workspace may read.',
+    description: 'Search prior sessions the caller workspace may read, by message text and by session title.',
     parameters: {
       type: 'object',
       properties: {
@@ -160,11 +252,13 @@ export function apply(ctx) {
       const items = (Array.isArray(page.items) ? page.items : [])
         .filter(hit => hit.header.id !== caller.sessionId)
         .slice(0, MAX_SESSION_HITS)
-      if (items.length === 0) return 'No prior session matches found.'
+      const titleHits = await titleHitsOf(ctx, cwds, String(args.query ?? ''), new Set(items.map(hit => hit.header.id)), caller.sessionId, exec.signal)
+      if (items.length === 0 && titleHits.length === 0) return 'No prior session matches found.'
       const titles = await titlesOf(ctx, items.map(hit => hit.header.id))
-      return ['Session search results (' + String(items.length) + '):']
+      const lines = ['Session search results (' + String(items.length + titleHits.length) + '):']
         .concat(items.map((hit, index) => formatHit(hit, index, titles)))
-        .join('\n')
+      for (let index = 0; index < titleHits.length; index++) lines.push(formatTitleHit(titleHits[index], items.length + index))
+      return lines.join('\n')
     },
   })
 

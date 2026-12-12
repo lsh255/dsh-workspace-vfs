@@ -86,6 +86,14 @@ covered — the stock tools have the same limitation. The event and trace tools
 take an explicit session id and resolve it through the workspace table, so they
 do not share it.
 
+It also matches **session titles**, not just message text: the sidebar makes a
+session title selectable (and offers "复制标题"), so the intended workflow is to
+paste a title into another conversation and ask about it. When the title was
+renamed, or the model-generated title never appears verbatim in a message,
+content search alone would miss it; the tool folds the readable sessions' titles
+in one bounded batch and reports a `Title match` entry with the session id, ready
+for `session_event_search`.
+
 **Session identity is the session's own cwd, not its working directory.** A
 subagent spawned with a different `cwd` keeps its parent session's identity, so
 a subagent working inside `vfs-demo` can still read the conversation of the
@@ -320,7 +328,7 @@ every host-side module.
 
 ## Tests
 
-127 assertions, no framework:
+128 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain

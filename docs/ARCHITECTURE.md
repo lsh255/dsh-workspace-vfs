@@ -198,6 +198,12 @@ base=read  ──push(write,需批准)──▶ write ──pop()──▶ read
 约束：`session_search` 的底层只能按 cwd 过滤，所以只覆盖**可读工作区的锚点根**；
 事件级工具（`session_event_*`）用显式 id + 工作区解析，不受此限。
 
+**标题匹配**：`searchSessions()` 只搜消息内容。侧栏把标题复制到另一个会话再提问时，标题
+（尤其用户改过的）不一定出现在消息里，所以 `session_search` 还会读可读会话的折叠标题
+（`listSessions` + `readTitleSnapshots`，一批、有上限），做字面子串匹配；命中输出
+`Title match (no message hit)` 并直接给出 session id，接着用 `session_event_search` 读内容。
+标题支持缺失/失败时静默降级为只搜内容。
+
 **身份规则**：会话身份 = `session.header.cwd`，不是当前工作目录。
 子代理进子工作区干活，会话身份仍是父会话（见踩坑 §7）。
 
@@ -269,6 +275,9 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 - 三个对话框：新建子工作区（名称 / 挂载 / 授权 / 物理磁盘创建）、权限与挂载（访问模式 / 挂载 / 授权 / diff / 提交放弃）、新建工作区（物理磁盘）；
 - 所有写操作走 `/dsh-workspace-vfs/*` 路由；"物理磁盘创建"走宿主网关（人类专属）；
 - 标签规则：`workspaceLabel(view, trail)` —— **title 优先**，路径尾段只做兜底；
+- **会话标题可选取**：`.wst-sessionTitle` 覆盖行级 `user-select: none`，并拒绝从标题发起的行拖拽
+  （拖拽只用于排序，不能抢占文本选择）；有选区时行的 click 不打开会话；会话菜单多一项
+  **复制标题**，方便把标题粘到别的会话里问"这条会话你能看到吗"（配套见 §8 标题匹配）；
 - 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档；
 - 标题行右侧两个 `iconButton`：**刷新**（重新加载客户端，重新同步工作区与 session 列表）与**新建工作区**；
   session 列表由宿主的 client store 推送，客户端侧没有单独的"重拉列表" API，所以刷新按钮走整页 reload
@@ -284,11 +293,11 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `test/shell.mjs` | 11 | 虚拟 shell（未启用，保留） |
 | `test/runner.mjs` | 7 | 受控 runner（回收、超时、环境清洗、审计） |
 | `test/smoke.mjs` | 19 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 |
-| `test/session.mjs` | 26 | 会话策略 + **每个工具的 execute()** 喂真实形状 |
+| `test/session.mjs` | 27 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **127** | 无框架，纯 `node:assert` |
+| 合计 | **128** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；

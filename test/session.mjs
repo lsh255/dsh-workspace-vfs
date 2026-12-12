@@ -279,8 +279,16 @@ function queryOf(overrides = {}) {
       const wanted = filters[0].values[0]
       return overrides.records !== undefined && overrides.records.has(wanted) ? [overrides.records.get(wanted)] : []
     },
+    async listSessions() {
+      return overrides.records === undefined ? [] : [...overrides.records.values()]
+    },
     async readTitleSnapshots(ids) {
-      return ids.map(id => ({ sessionId: id, status: 'fulfilled', value: { session: record(id, CHILD).header, title: { title: 'Title ' + id } } }))
+      const titles = overrides.titles ?? {}
+      return ids.map(id => ({
+        sessionId: id,
+        status: 'fulfilled',
+        value: { session: record(id, CHILD).header, title: { title: titles[id] ?? 'Title ' + id } },
+      }))
     },
     async searchSessions() {
       return { items: [{ ...record('s2', CHILD), bestMatch: { sessionId: 's2', seq: 7, type: 'assistant/message', time: 0, surface: 'current', snippet: 'the matched line' } }] }
@@ -332,6 +340,25 @@ await test('session_search formats the best match of every hit', async () => {
   assert.match(value, /1\. Session s2 — Title s2/)
   assert.match(value, /Best match: seq 7 \| assistant\/message \| current/)
   assert.match(value, /Snippet: the matched line/)
+})
+
+await test('a quoted session title finds a session no message mentions', async () => {
+  // The sidebar copies a title into another conversation; the message index
+  // alone would miss a renamed or model-worded title, so titles are folded too.
+  const records = new Map([
+    ['s2', record('s2', CHILD)],
+    ['s9', record('s9', SIBLING)],
+  ])
+  const sessionQuery = queryOf({
+    records,
+    titles: { s2: '检查并写入 test.txt 文件', s9: '检查并写入 test.txt 文件（别处）' },
+    async searchSessions() { return { items: [] } },
+  })
+  const { value } = await runTool('session_search', { query: '检查并写入 test.txt 文件' }, { sessionQuery })
+  assert.match(value, /Session search results \(1\):/)
+  assert.match(value, /Title match \(no message hit\)/)
+  assert.match(value, /Session s2 — 检查并写入 test\.txt 文件/)
+  assert.doesNotMatch(value, /s9/, 'a session outside the readable workspaces must not appear')
 })
 
 await test('session_event_search formats event hits under the target title', async () => {
