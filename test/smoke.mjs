@@ -339,6 +339,9 @@ await test('a mount injects its credentials only inside that mount', async () =>
   assert.equal(inside.stdout.text, 'tok-123')
   const outside = await (await shell.execute(shell.resolve({ command: 'node -e "process.stdout.write(String(process.env.DSH_MOUNT_TOKEN))"', workdir: childAnchor }))).result()
   assert.equal(outside.stdout.text, 'undefined')
+  // A command that quotes the value still runs, but the audit redacts it.
+  const quoted = await (await shell.execute(shell.resolve({ command: 'cd /mnt/credentials; node -e "process.stdout.write(String(\'tok-123\'))"', workdir: childAnchor }))).result()
+  assert.equal(quoted.stdout.text, 'tok-123')
   // The audit records the key, never the value.
   const auditText = await readFile(svc.audit.file, 'utf8')
   assert.ok(auditText.includes('"credentialKeys":["DSH_MOUNT_TOKEN"]'))

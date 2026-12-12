@@ -120,6 +120,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes, -shell
 | 真机 env allowlist（P0-2） | 子进程打印 env | 只有 allowlist + `DSH_*` + libuv 必需变量 |
 | 真机沙箱（P1-1） | vfs-demo 往 Desktop 写 | **EPERM**；区内写回 overlay；`enforcement:"partial"` |
 | 真机会话收窄/账本（P1-3） | 重启后实测（2026-12-13） | `workspace_policy` 加 `deny node*` → `node` 被拒 exit 126；`workspace_ledger` 显示 `#d1 denied command-denied`；`revert` 后 node 恢复；`GET /ledger` 返回同一记录 |
+| 真机挂载凭据（P1-4） | 重启后实测（2026-12-13，vfs-demo 挂载） | `/mnt/cred` 内读到 `DSH_MOUNT_TOKEN`，区外 `undefined`；`/state` 只返回 `envKeys`；审计 `credentialKeys`/`mountId`（注入路径不写值；命令自带字面量另说） |
 | `run_code`（PTC） | 本会话没有该工具，未实测 | 未接管 subprocess，按设计仍是宿主通道 |
 
 **只跑过单测、没做端到端**：沙箱逃逸面、POSIX 平台、commit 冲突策略、多级访问链。

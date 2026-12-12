@@ -238,6 +238,7 @@ export class WorkspaceShell {
               stdin: spec.stdin,
               sandboxMode: callMode,
               ...(mountEnv === undefined ? {} : { credentialKeys: mountEnv.keys }),
+              ...(mountEnv === undefined ? {} : { credentialValues: Object.values(mountEnv.env) }),
               ...(mountEnv === undefined ? {} : { mountId: mountEnv.mountId }),
               sessionId: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null && typeof spec.sandboxPolicy.sessionId === 'string'
                 ? spec.sandboxPolicy.sessionId

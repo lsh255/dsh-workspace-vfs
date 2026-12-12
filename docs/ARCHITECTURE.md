@@ -445,7 +445,9 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   `/mnt/<name>` 子树内**时由 `mountEnvFor` 合并进子进程环境；它不进入宿主 allowlist，也不写 overlay。
 - 凭据是 **write-only**：`/state` 的 mount 只返回 `envKeys`（不返回值）；保存时省略 `env` 表示保持
   现有，显式 `{}` 表示清除。UI 在权限面板每个挂载下给 "KEY=VALUE" 输入 + 清除按钮。
-- **审计只记键名**：`runner-run` 带 `credentialKeys` 与 `mountId`，值绝不会进 audit.log。
+- **审计只记键名**：`runner-run` 带 `credentialKeys` 与 `mountId`，值绝不会进 audit.log；
+  若命令本身引用了本次注入的值，审计里的 argv 会把它替换成 `***`（`redactArgv`，只针对该次
+  mount 注入的凭据，不扫描普通命令文本）。
 - 随挂载配置持久化（`workspaces.json`）；`run_code`（PTC）不在注入范围。
 
 ---
