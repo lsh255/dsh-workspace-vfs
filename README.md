@@ -4,7 +4,7 @@ Workspace nesting with an explicit read matrix, over a virtual filesystem.
 
 > 文档索引：[docs/README.md](docs/README.md) ·
 > [架构](docs/ARCHITECTURE.md) · [抽象](docs/ABSTRACTION.md) · [踩坑](docs/PITFALLS.md) ·
-> [交接](docs/HANDOVER.md) · [实施流水](docs/HISTORY.md)
+> [交接](docs/HANDOVER.md) · [实施流水](docs/HISTORY.md) · [下个会话交接](docs/TRANSFER.md)
 
 Inspired by [dsh-workspace-nest](https://github.com/CIBUDAYI3906/dsh-workspace-nest)
 (MIT) for the sidebar tree, and by [Mirage](https://github.com/strukto-ai/mirage)

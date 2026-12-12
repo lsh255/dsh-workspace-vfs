@@ -2,7 +2,8 @@
 
 > 交接页：只写代码和 [ARCHITECTURE](ARCHITECTURE.md) / [PITFALLS](PITFALLS.md) 里没有的东西——
 > 环境、已定决策、验证状态、下一步、纪律。
-> 文档索引见 [文档索引](README.md)；按日期的实施记录见 [HISTORY.md](HISTORY.md)。
+> 文档索引见 [文档索引](README.md)；按日期的实施记录见 [HISTORY.md](HISTORY.md)；
+> **新会话先读 [TRANSFER.md](TRANSFER.md)**（30 秒状态 + 明天第一件事）。
 
 ---
 

@@ -10,6 +10,7 @@
 | [HANDOVER](HANDOVER.md) | 接手的人 | 环境现状、托管块、已定决策、验证状态、下一步、协作纪律。 |
 | [PITFALLS](PITFALLS.md) | 踩坑的人 | 按事故编号的教训（Cordis、schema、powershell、隐藏路径……）。 |
 | [HISTORY](HISTORY.md) | 想知道"为什么变成现在这样"的人 | 按日期记录的实施与验证流水（测试数随阶段变化）。 |
+| [TRANSFER](TRANSFER.md) | 下一个会话 / 明天的接手人 | 30 秒状态、明天第一件事、最近提交、关键文件、操作纪律。 |
 
 ## 当前状态（2026-12-13）
 
