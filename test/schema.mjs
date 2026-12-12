@@ -58,7 +58,7 @@ console.log('tool schemas')
 await test('every entry registers the tools it is responsible for', async () => {
   assert.deepEqual(search.map(tool => tool.name).sort(), ['glob', 'grep'])
   assert.deepEqual(session.map(tool => tool.name).sort(), ['session_event_read', 'session_event_search', 'session_event_trace', 'session_search', 'session_trace'])
-  assert.deepEqual(access.map(tool => tool.name), ['workspace_access'])
+  assert.deepEqual(access.map(tool => tool.name).sort(), ['workspace_access', 'workspace_ledger', 'workspace_policy'])
 })
 
 await test('every tool name is unique across the package', async () => {
@@ -114,6 +114,16 @@ await test('workspace_access declares its three optional switches without a requ
   assert.deepEqual(Object.keys(tool.parameters.properties), ['mode', 'action', 'reason'])
   assert.equal(tool.parameters.required, undefined)
   assert.deepEqual(tool.parameters.properties.mode.enum, ['read', 'write'])
+})
+
+await test('workspace_policy narrows with optional arrays and workspace_ledger filters by status', async () => {
+  const policy = access.find(tool => tool.name === 'workspace_policy')
+  assert.deepEqual(Object.keys(policy.parameters.properties), ['denyCommands', 'allowCommands', 'hidePaths', 'action', 'reason'])
+  assert.equal(policy.parameters.required, undefined)
+  assert.deepEqual(policy.parameters.properties.denyCommands.items, { type: 'string' })
+  assert.deepEqual(policy.parameters.properties.action.enum, ['narrow', 'revert'])
+  const ledger = access.find(tool => tool.name === 'workspace_ledger')
+  assert.deepEqual(ledger.parameters.properties.status.enum, ['pending', 'approved', 'rejected', 'denied', 'recorded'])
 })
 
 await test('each tool declares a model-facing description and a string output', async () => {

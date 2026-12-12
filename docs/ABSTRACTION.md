@@ -97,8 +97,8 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | 升权审批 | ✅ `ctx.approval` | 保留 |
 | 命令策略（前缀/通配 deny/allow） | ✅ P0-3（2026-12-13） | 保留；审批语义仍由 DSH preset 决定，工作区策略只会拒绝 |
 | 路径 hide（glob，隐藏即"不存在"） | ✅ P0-3（2026-12-13） | 保留 |
-| 会话级收窄 | ❌ | P1（先工作区基线） |
-| 决策账本 | ❌ | P1（借 Mirage：无 approval 时 pending + answer） |
+| 会话级收窄 | ✅ P1-3（2026-12-13） | 会话帧只能加 deny/hide、只能交集 allow，回合结束即消失；工具 `workspace_policy` |
+| 决策账本 | ✅ P1-3（2026-12-13） | `command-denied` / `access-raise` 入账；agent 只读 `workspace_ledger`，人通过 UI/路由 answer |
 
 工作区策略的 UI 是**独立**的：工作区行菜单 →「策略」Modal（新建子工作区时只显示继承提示）；
 保存前弹**二次确认**，用审计里的最近运行和世界路径采样说明"什么会受限"。
@@ -172,7 +172,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | --- | --- | --- |
 | P1-1 ✅ | **Windows 沙箱**（2026-12-13 完成）：runner 委托 `ctx.sandbox.confine`（DSH 的 windows-acl restricted-token runner），scratch work 目录即受限写根；virtual 工作区最多 `workspace-write`（收窄 preset），passthrough 工作区继承 preset；无 provider 时诚实降级为 `unconfined:true`，`requireSandbox` 可改成 fail-closed | 子进程只能写 scratch/私有临时目录，越界写被 ACL 拒绝 |
 | P1-2 ✅（部分） | **资源约束**（2026-12-13）：overlay 配额（字节上限、`ENOSPC`、`/state.usage`）、runner 并发上限 `maxConcurrent`；超时与物化上限已有。Job object：沙箱后端已用 kill-on-close Job 回收后代；**内存/活动进程数上限未做**（DSH sandbox 不暴露 limit，需 native） | 超限写入被拒、并发被限；内存上限待 native 扩展 |
-| P1-3 | 会话级策略收窄（Q2 的"收窄"部分）+ 决策账本（pending/answer） | 会话策略不能比工作区宽；ask 无 approval 时 pending 可答 |
+| P1-3 ✅ | **会话收窄 + 决策账本**（2026-12-13 完成）：`narrowPolicy`/`expireSessionPolicy`（回合结束消失，只能更窄）；`workspace_policy` 工具；`recordDecision/listDecisions/answerDecision`；`workspace_ledger` 只读工具 + `POST /ledger/answer` + 侧栏「决策账本」 | `index.js`、`plugin/tools-access.js`、`plugin/routes.js`、`client.js` | smoke 断言帧收窄/过期与账本入账/答复；会话策略不能比工作区宽；pending 不批准不动权限 |
 | P1-4 | 挂载 config 显式注入凭据（Q4 的后半） | 凭据只在挂载内可见，审计可追踪 |
 
 ### P2

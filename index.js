@@ -16,7 +16,7 @@ import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rank
 import { applyParentDefault, canRead, grantRead, normalizeGrants, peersOf, revokeRead } from './lib/grants.js'
 import { joinVPath, normalizeVPath } from './lib/paths.js'
 import { Overlay } from './lib/overlay.js'
-import { effectivePolicy, hiddenRule, isHidden, normalizePolicy } from './lib/policy.js'
+import { effectivePolicy, hiddenRule, isHidden, isPolicyEmpty, mergeEffective, normalizePolicy } from './lib/policy.js'
 import { Runner } from './lib/runner.js'
 import { Quota } from './lib/quota.js'
 import { Store } from './lib/store.js'
@@ -129,6 +129,13 @@ export class WorkspaceVfs {
     // they expire at the end of the turn that pushed them, so persisting them
     // would only resurrect stale grants after a crash.
     this.accessFrames = new Map()
+    // Session-scoped policy narrowing: each frame can only add deny/hide rules
+    // or intersect the allow-list, and it expires when the session's turn ends.
+    this.policyFrames = new Map()
+    // Decision ledger: recent policy/approval decisions, newest last. Memory
+    // only — the durable record is the audit log.
+    this.ledger = new Map()
+    this.ledgerSeq = 0
     this.installedAt = undefined
     this.ready = this.init()
   }
@@ -487,7 +494,179 @@ export class WorkspaceVfs {
    * @returns {{denyCommands: string[], allowCommands: string[], hidePaths: string[]}} the effective policy.
    */
   effectivePolicyOf(wsId) {
-    return effectivePolicy(this.store.db.workspaces, wsId)
+    let result = effectivePolicy(this.store.db.workspaces, wsId)
+    for (const frame of this.policyFrames.get(wsId) ?? []) {
+      result = mergeEffective(result, normalizePolicy(frame.policy))
+    }
+    return result
+  }
+
+  /**
+   * The session-scoped narrowing frames of one workspace, oldest first.
+   * @param {string} wsId workspace id.
+   * @returns {any[]} the frames.
+   */
+  policyFramesOf(wsId) {
+    return [...(this.policyFrames.get(wsId) ?? [])]
+  }
+
+  /**
+   * Push one session-scoped narrowing frame. The frame can only add deny/hide
+   * rules or intersect the allow-list; it expires at the end of the session's
+   * turn.
+   * @param {string} wsId workspace id.
+   * @param {any} input policy document to narrow with.
+   * @param {{by?: string, sessionId?: string, reason?: string}} [context] who and why.
+   * @returns {Promise<{ok: boolean, frames: any[], effective: any}>} the outcome.
+   */
+  async narrowPolicy(wsId, input, context = {}) {
+    await this.ready
+    if (this.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+    const policy = normalizePolicy(input)
+    if (isPolicyEmpty(policy)) throw new Error('nothing to narrow: pass denyCommands, allowCommands or hidePaths')
+    const frame = {
+      policy,
+      by: typeof context.by === 'string' ? context.by : 'agent',
+      sessionId: typeof context.sessionId === 'string' ? context.sessionId : undefined,
+      reason: typeof context.reason === 'string' ? context.reason : '',
+      createdAt: new Date().toISOString(),
+    }
+    const frames = this.policyFrames.get(wsId) ?? []
+    frames.push(frame)
+    this.policyFrames.set(wsId, frames)
+    await this.audit.log({
+      kind: 'policy-narrowed',
+      wsId,
+      by: frame.by,
+      sessionId: frame.sessionId ?? null,
+      reason: frame.reason,
+      denyCommands: policy.denyCommands,
+      allowCommands: policy.allowCommands,
+      hidePaths: policy.hidePaths,
+    })
+    return { ok: true, frames: this.policyFramesOf(wsId), effective: this.effectivePolicyOf(wsId) }
+  }
+
+  /**
+   * Unwind the newest narrowing frame of one workspace.
+   * @param {string} wsId workspace id.
+   * @param {{by?: string}} [context] who undid it.
+   * @returns {Promise<{ok: boolean, frames: any[], effective: any, reason?: string}>} the outcome.
+   */
+  async popPolicy(wsId, context = {}) {
+    await this.ready
+    const frames = this.policyFrames.get(wsId) ?? []
+    if (frames.length === 0) return { ok: false, frames: [], effective: this.effectivePolicyOf(wsId), reason: 'no temporary policy to undo' }
+    const removed = frames.pop()
+    if (frames.length === 0) this.policyFrames.delete(wsId)
+    await this.audit.log({ kind: 'policy-popped', wsId, by: typeof context.by === 'string' ? context.by : 'user', reason: removed.reason })
+    return { ok: true, frames: this.policyFramesOf(wsId), effective: this.effectivePolicyOf(wsId) }
+  }
+
+  /**
+   * Drop every narrowing frame one session pushed (end of its turn).
+   * @param {string} sessionId the session whose turn ended.
+   * @returns {Promise<string[]>} the ids of the workspaces that changed.
+   */
+  async expireSessionPolicy(sessionId) {
+    const changed = []
+    for (const [wsId, frames] of [...this.policyFrames.entries()]) {
+      const kept = frames.filter(frame => frame.sessionId !== sessionId)
+      if (kept.length === frames.length) continue
+      if (kept.length === 0) this.policyFrames.delete(wsId)
+      else this.policyFrames.set(wsId, kept)
+      changed.push(wsId)
+      await this.audit.log({ kind: 'policy-expired', wsId, sessionId, frames: frames.length - kept.length })
+    }
+    return changed
+  }
+
+  /**
+   * Record one decision in the in-memory ledger (bounded, newest kept).
+   * @param {{kind: string, wsId?: string, sessionId?: string, status?: string, detail?: any}} entry the decision.
+   * @returns {any} the stored entry with its id.
+   */
+  recordDecision(entry) {
+    const id = 'd' + (++this.ledgerSeq)
+    const record = {
+      id,
+      kind: entry.kind,
+      wsId: entry.wsId,
+      sessionId: entry.sessionId,
+      status: typeof entry.status === 'string' ? entry.status : 'recorded',
+      detail: entry.detail ?? {},
+      createdAt: new Date().toISOString(),
+      answeredAt: undefined,
+      by: undefined,
+    }
+    this.ledger.set(id, record)
+    while (this.ledger.size > 200) {
+      const oldest = this.ledger.keys().next().value
+      this.ledger.delete(oldest)
+    }
+    void this.audit.log({ kind: 'ledger-recorded', id, decisionKind: record.kind, wsId: record.wsId, sessionId: record.sessionId, status: record.status }).catch(() => {})
+    return record
+  }
+
+  /**
+   * List decisions, newest first.
+   * @param {{wsId?: string, sessionId?: string, status?: string, limit?: number}} [filter] filters.
+   * @returns {any[]} the entries.
+   */
+  listDecisions(filter = {}) {
+    const limit = typeof filter.limit === 'number' && filter.limit > 0 ? Math.min(filter.limit, 200) : 50
+    const entries = [...this.ledger.values()].reverse().filter(entry => {
+      if (typeof filter.wsId === 'string' && filter.wsId !== '' && entry.wsId !== filter.wsId) return false
+      if (typeof filter.sessionId === 'string' && filter.sessionId !== '' && entry.sessionId !== filter.sessionId) return false
+      if (typeof filter.status === 'string' && filter.status !== '' && entry.status !== filter.status) return false
+      return true
+    })
+    return entries.slice(0, limit)
+  }
+
+  /**
+   * Mark one pending decision's outcome without side effects (the caller that
+   * asked already applied or abandoned it).
+   * @param {string} id decision id.
+   * @param {boolean} approved the outcome.
+   * @param {{by?: string}} [context] who answered.
+   * @returns {any} the updated entry.
+   */
+  resolveDecision(id, approved, context = {}) {
+    const entry = this.ledger.get(id)
+    if (entry === undefined) throw new Error('unknown decision: ' + id)
+    if (entry.status !== 'pending') return entry
+    entry.status = approved === true ? 'approved' : 'rejected'
+    entry.answeredAt = new Date().toISOString()
+    entry.by = typeof context.by === 'string' ? context.by : 'user'
+    return entry
+  }
+
+  /**
+   * Answer one pending decision from the human side. Approving an
+   * `access-raise` also applies the grant for the rest of that session's turn.
+   * @param {string} id decision id.
+   * @param {boolean} approved the outcome.
+   * @param {{by?: string}} [context] who answered.
+   * @returns {Promise<any>} the updated entry.
+   */
+  async answerDecision(id, approved, context = {}) {
+    const entry = this.ledger.get(id)
+    if (entry === undefined) throw new Error('unknown decision: ' + id)
+    if (entry.status !== 'pending') throw new Error('decision is not pending: ' + entry.status)
+    this.resolveDecision(id, approved, context)
+    if (approved === true && entry.kind === 'access-raise' && typeof entry.wsId === 'string') {
+      try {
+        await this.switchAccess(entry.wsId, 'write', {
+          approved: true,
+          by: 'user',
+          sessionId: entry.sessionId,
+          reason: 'approved in the decision ledger',
+        })
+      } catch { /* the grant may be moot (unknown workspace); the ledger still records the answer */ }
+    }
+    await this.audit.log({ kind: 'ledger-answered', id, approved: approved === true, wsId: entry.wsId, sessionId: entry.sessionId })
+    return entry
   }
 
   /**
@@ -650,6 +829,7 @@ export function apply(ctx, config = {}) {
         const id = session === null || session === undefined ? undefined : session.id
         if (typeof id !== 'string' || id === '') return
         void service.expireSessionAccess(id).catch(() => {})
+        void service.expireSessionPolicy(id).catch(() => {})
       } catch { /* never disturb the session */ }
     })
   }

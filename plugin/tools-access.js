@@ -118,10 +118,18 @@ export function apply(ctx) {
       if (first.needsApproval !== true) throw new Error(first.reason ?? 'the switch was refused')
 
       // Raising above the base: the user decides, and the grant still ends with
-      // this turn.
+      // this turn. The request is recorded in the decision ledger so a missing
+      // approval surface still leaves a queryable pending entry.
+      const decision = svc.recordDecision({
+        kind: 'access-raise',
+        wsId: caller.owner.wsId,
+        sessionId: caller.sessionId,
+        status: 'pending',
+        detail: { mode, reason: reason === '' ? 'raise access above the base' : reason },
+      })
       const approval = ctx.get('approval')
       if (approval === undefined || approval === null || typeof approval.request !== 'function') {
-        throw new Error('raising access above the base needs the user, but this host exposes no approval service')
+        throw new Error('raising access above the base needs the user, but this host exposes no approval service; the request is pending in the decision ledger as ' + decision.id)
       }
       const request = {
         agent: exec.agent,
@@ -133,11 +141,134 @@ export function apply(ctx) {
         ...(exec.callId === undefined ? {} : { callId: exec.callId }),
         ...(exec.signal === undefined ? {} : { signal: exec.signal }),
       }
-      const outcome = await approval.request(request)
-      if (outcome !== 'allowed-once') throw new Error('the user did not allow writing in this workspace (' + String(outcome) + ')')
+      let outcome
+      try {
+        outcome = await approval.request(request)
+      } catch (error) {
+        svc.resolveDecision(decision.id, false, { by: 'host' })
+        throw error
+      }
+      if (outcome !== 'allowed-once') {
+        svc.resolveDecision(decision.id, false, { by: 'user' })
+        throw new Error('the user did not allow writing in this workspace (' + String(outcome) + ')')
+      }
       const second = await svc.switchAccess(wsId, mode, { ...context, approved: true })
       if (second.ok !== true) throw new Error(second.reason ?? 'the switch was refused')
+      svc.resolveDecision(decision.id, true, { by: 'user' })
       return 'Write access granted for the rest of this turn. ' + describe(svc, wsId)
+    },
+  })
+
+  /**
+   * One line summarizing the effective policy plus the session frames.
+   * @param {any} svc the service.
+   * @param {string} wsId workspace id.
+   * @returns {string} the description.
+   */
+  const describePolicy = (svc, wsId) => {
+    const effective = svc.effectivePolicyOf(wsId)
+    const frames = svc.policyFramesOf(wsId)
+    const parts = [
+      'deny ' + effective.denyCommands.length,
+      'allow ' + (effective.allowCommands.length === 0 ? 'all' : effective.allowCommands.length),
+      'hidden ' + effective.hidePaths.length,
+    ]
+    if (frames.length > 0) parts.push('temporary frames ' + frames.length + ' (expire at the end of this turn)')
+    return parts.join(' | ')
+  }
+
+  register({
+    name: 'workspace_policy',
+    description: 'Narrow this workspace policy for the rest of this turn: deny more command lines, restrict the command allow-list, or hide more paths. Narrowing only — it cannot widen the workspace policy or the DSH permission preset, and it expires at the end of this turn.',
+    parameters: {
+      type: 'object',
+      properties: {
+        denyCommands: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Command lines to deny (prefix with * wildcard), e.g. "git push*", "rm*".',
+        },
+        allowCommands: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'When non-empty, only command lines matching these stay allowed; it intersects the current allow-list.',
+        },
+        hidePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Virtual path globs to hide, e.g. "/secrets/**", "*.env". Hidden paths read as absent.',
+        },
+        action: {
+          type: 'string',
+          enum: ['narrow', 'revert'],
+          description: 'narrow (default) pushes a frame; revert unwinds the newest temporary frame.',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the narrowing is needed; shown in the audit log and the UI.',
+        },
+      },
+    },
+    output: TEXT_OUTPUT,
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const svc = await serviceOf(ctx)
+      const caller = await describeCaller(svc, exec)
+      if (caller.owner === undefined) throw new Error('this session has no workspace, so there is no policy to narrow')
+      const wsId = caller.owner.wsId
+      if (args.action === 'revert') {
+        const result = await svc.popPolicy(wsId, { by: 'agent' })
+        if (result.ok !== true) return 'Nothing to undo. ' + describePolicy(svc, wsId)
+        return 'Unwound one temporary policy. ' + describePolicy(svc, wsId)
+      }
+      const input = {
+        denyCommands: Array.isArray(args.denyCommands) ? args.denyCommands : [],
+        allowCommands: Array.isArray(args.allowCommands) ? args.allowCommands : [],
+        hidePaths: Array.isArray(args.hidePaths) ? args.hidePaths : [],
+      }
+      await svc.narrowPolicy(wsId, input, {
+        by: 'agent',
+        sessionId: caller.sessionId,
+        reason: typeof args.reason === 'string' ? args.reason : '',
+      })
+      return 'Policy narrowed for the rest of this turn. ' + describePolicy(svc, wsId)
+    },
+  })
+
+  register({
+    name: 'workspace_ledger',
+    description: 'List recent permission decisions for this workspace: command denials and approval requests, with their status. Pending decisions are answered by the user, not by the agent.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Maximum entries to return (default 20, max 200).',
+        },
+        status: {
+          type: 'string',
+          enum: ['pending', 'approved', 'rejected', 'denied', 'recorded'],
+          description: 'Only entries with this status.',
+        },
+      },
+    },
+    output: TEXT_OUTPUT,
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const svc = await serviceOf(ctx)
+      const caller = await describeCaller(svc, exec)
+      const wsId = caller.owner === undefined ? undefined : caller.owner.wsId
+      const entries = svc.listDecisions({
+        ...(wsId === undefined ? {} : { wsId }),
+        ...(typeof args.status === 'string' ? { status: args.status } : {}),
+        limit: typeof args.limit === 'number' ? args.limit : 20,
+      })
+      if (entries.length === 0) return 'No decisions recorded.'
+      return entries.map(entry => {
+        const detail = entry.detail !== null && typeof entry.detail === 'object' ? entry.detail : {}
+        const subject = typeof detail.command === 'string' ? ' cmd=' + detail.command : (typeof detail.reason === 'string' && detail.reason !== '' ? ' reason=' + detail.reason : '')
+        return '#' + entry.id + ' ' + entry.status + ' ' + entry.kind + subject + (entry.answeredAt === undefined ? '' : ' answered=' + entry.answeredAt)
+      }).join('\n')
     },
   })
 }

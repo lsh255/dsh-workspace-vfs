@@ -301,6 +301,32 @@ await test('the shell hides policy-hidden paths too', async () => {
   await svc.setPolicy('w-child', {})
 })
 
+await test('a session policy frame narrows only until the turn ends', async () => {
+  await svc.narrowPolicy('w-child', { denyCommands: ['rm*'] }, { sessionId: 's-narrow', reason: 'testing' })
+  assert.deepEqual(svc.effectivePolicyOf('w-child').denyCommands, ['rm*'])
+  assert.equal(svc.policyFramesOf('w-child').length, 1)
+  // A second frame can add restrictions but never remove the first one.
+  await svc.narrowPolicy('w-child', { hidePaths: ['*.env'] }, { sessionId: 's-narrow' })
+  assert.deepEqual(svc.effectivePolicyOf('w-child').denyCommands, ['rm*'])
+  const changed = await svc.expireSessionPolicy('s-narrow')
+  assert.deepEqual(changed, ['w-child'])
+  assert.deepEqual(svc.effectivePolicyOf('w-child').denyCommands, [])
+  assert.equal(svc.policyFramesOf('w-child').length, 0)
+})
+
+await test('a command denial and an approval request enter the ledger', async () => {
+  await svc.setPolicy('w-child', { denyCommands: ['cat*'] })
+  const shell = new WorkspaceShell(ctx)
+  await (await shell.execute(shell.resolve({ command: 'cat notes.md', workdir: childAnchor }))).result()
+  const denied = svc.listDecisions({ wsId: 'w-child', status: 'denied' })
+  assert.ok(denied.some(entry => entry.kind === 'command-denied' && entry.detail.command === 'cat notes.md'))
+  const pending = svc.recordDecision({ kind: 'access-raise', wsId: 'w-child', sessionId: 's-ledger', status: 'pending', detail: { mode: 'write' } })
+  assert.equal(svc.listDecisions({ status: 'pending' }).length, 1)
+  const answered = await svc.answerDecision(pending.id, true, { by: 'user' })
+  assert.equal(answered.status, 'approved')
+  await svc.setPolicy('w-child', {})
+})
+
 console.log('shell executor')
 
 await test('a builtin runs against the workspace world', async () => {

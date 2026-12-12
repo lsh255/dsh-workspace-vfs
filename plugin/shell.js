@@ -186,6 +186,14 @@ export class WorkspaceShell {
         try {
           await svc.audit.log({ kind: 'policy-denied', wsId: owner.wsId, command: spec.command, reason: verdict.reason, rule: verdict.rule })
         } catch { /* auditing is best effort */ }
+        try {
+          svc.recordDecision({
+            kind: 'command-denied',
+            wsId: owner.wsId,
+            status: 'denied',
+            detail: { command: spec.command, rule: verdict.rule, reason: verdict.reason },
+          })
+        } catch { /* the ledger is advisory */ }
       } else {
         const world = await svc.worldFor(owner.wsId)
         // Hidden paths must read as absent everywhere, not only through

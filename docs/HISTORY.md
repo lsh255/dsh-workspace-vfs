@@ -74,6 +74,15 @@
 - Job object：沙箱后端已是 kill-on-close（终止回收后代）；**内存/活动进程数上限未做**。
 - 测试 **167 条**。
 
+### 会话收窄 + 决策账本 P1-3
+
+- 会话帧：`narrowPolicy` / `popPolicy` / `expireSessionPolicy`（内存、按 wsId、回合结束消失）；
+  有效策略 = 祖先链再折叠会话帧，帧只能加 deny/hide、只能交集 allow。工具 `workspace_policy`。
+- 决策账本：`recordDecision` / `listDecisions` / `resolveDecision` / `answerDecision`；
+  `command-denied`（shell 拒绝）与 `access-raise`（审批请求，pending→approved/rejected）入账；
+  agent 的 `workspace_ledger` 只读，人通过侧栏「决策账本」或 `POST /ledger/answer` 回答。
+- 测试 **170 条**（smoke 33、schema 13）。
+
 ### 文档整理
 
 - 新增 [docs/README.md](README.md)（索引 + 当前状态）与本文件（日期流水）。

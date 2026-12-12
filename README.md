@@ -65,6 +65,8 @@ agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同�
 
 子工作区的有效策略 = 父级规则的并集 + 允许列表的交集，因此**子工作区只能更窄**。保存前界面会弹二次确认，列出"最近运行里有多少条会被拦下、哪些路径会不可见"；策略只作用于文件与 shell 两个缝，`run_code` 不在其中。命令拒绝和隐藏命中都会写审计（`policy-denied` / `policy-hidden`），但返回值仍是"不存在"。
 
+会话还可以用 `workspace_policy` 进一步收窄（只能加限制、回合结束即消失）。命令拒绝与审批请求会进入**决策账本**：agent 的 `workspace_ledger` 只读，pending 由人通过侧栏「决策账本」或 `POST /ledger/answer` 回答。
+
 ## What it does
 
 * **Nested workspaces** derived from directory ancestry, exactly like nest.
@@ -397,7 +399,7 @@ every host-side module.
 
 ## Tests
 
-167 assertions, no framework:
+170 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

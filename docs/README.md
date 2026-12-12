@@ -15,11 +15,12 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 测试 | **167 条**，9 个文件，`node test/*.mjs` 全绿 |
+| 测试 | **170 条**，9 个文件，`node test/*.mjs` 全绿 |
 | P0 执行缝 | ✅ shell 接管、env allowlist、工作区策略、passthrough 显式化、审计 |
 | P1-1 沙箱 | ✅ 借 DSH `ctx.sandbox`（Windows ACL 受限令牌）；virtual 收窄到 `workspace-write` |
 | P1-2 资源 | ◐ overlay 配额 + runner 并发已做；Job 内存/活动进程数上限未做（需 native） |
-| P1-3 / P1-4 | ⬜ 会话级收窄 + 决策账本；挂载 config 凭据注入 |
+| P1-3 会话/账本 | ✅ 会话帧只能更窄、回合结束消失；命令拒绝/审批请求入账，pending 由人回答 |
+| P1-4 凭据 | ⬜ 挂载 config 显式注入凭据 |
 | 平台 | 仅 Windows 实测；POSIX 未测 |
 
 ## 维护约定

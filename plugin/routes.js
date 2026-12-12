@@ -390,6 +390,25 @@ export function apply(ctx) {
         })
         return
       }
+      if (req.method === 'GET' && action === '/ledger') {
+        await svc.ready
+        const entries = svc.listDecisions({
+          wsId: url.searchParams.get('workspaceId') ?? undefined,
+          sessionId: url.searchParams.get('sessionId') ?? undefined,
+          status: url.searchParams.get('status') ?? undefined,
+          limit: Number(url.searchParams.get('limit') ?? '50') || 50,
+        })
+        sendJson(res, 200, { ok: true, entries })
+        return
+      }
+      if (req.method === 'POST' && action === '/ledger/answer') {
+        const body = await readJson(req)
+        const id = String(body.id ?? '')
+        const approved = body.approved === true
+        const entry = await svc.answerDecision(id, approved, { by: 'user' })
+        sendJson(res, 200, { ok: true, entry })
+        return
+      }
       if (req.method === 'POST' && action === '/commit') {
         const body = await readJson(req)
         const result = await svc.commit(String(body.workspaceId ?? ''))

@@ -148,6 +148,13 @@ window.__ModuleLoader__.load({
       countChildren: "{n} \u4E2A\u5B50\u5DE5\u4F5C\u533A",
       refresh: "\u5237\u65B0\u5DE5\u4F5C\u533A\u4E0E\u4F1A\u8BDD",
       menuPolicy: "策略",
+      menuLedger: "决策账本",
+      ledgerTitle: "决策账本",
+      ledgerHint: "命令拒绝与审批请求的记录；pending 只能由人回答（agent 只能查看）。",
+      ledgerEmpty: "这个工作区还没有决策记录。",
+      ledgerApprove: "批准",
+      ledgerReject: "拒绝",
+      ledgerPending: "待回答",
       policyTitle: "工作区策略",
       policyCeiling: "DSH 权限 preset 是上限：这些规则只能在它之上收窄；子工作区只能继承父级并进一步收窄，不能放宽。",
       policyDenyLabel: "禁止的命令（每行一个，前缀/通配 *，例如 git push*）",
@@ -397,7 +404,7 @@ window.__ModuleLoader__.load({
     function namesOf(views) {
       return Object.fromEntries(views.map((view) => [view.id, view.title]));
     }
-    function WorkspaceActions({ label, open, onOpenChange, onSub, onPerms, onPolicy, onRename, onDelete }) {
+    function WorkspaceActions({ label, open, onOpenChange, onSub, onPerms, onPolicy, onLedger, onRename, onDelete }) {
       return /* @__PURE__ */ jsx(
         Menu,
         {
@@ -409,6 +416,7 @@ window.__ModuleLoader__.load({
             { id: "sub", label: TEXT.menuSub, icon: /* @__PURE__ */ jsx(IconProjectAddOutline16, { size: 16 }) },
             { id: "perms", label: "\u6743\u9650\u4E0E\u6302\u8F7D" },
             { id: "policy", label: TEXT.menuPolicy },
+            { id: "ledger", label: TEXT.menuLedger },
             { id: "rename", label: TEXT.menuRename, icon: /* @__PURE__ */ jsx(IconEditOutline16, {}) },
             { id: "delete", label: TEXT.menuDelete, icon: /* @__PURE__ */ jsx(IconTrashOutline16, {}), danger: true }
           ],
@@ -417,6 +425,7 @@ window.__ModuleLoader__.load({
             if (id === "sub") onSub();
             else if (id === "perms") onPerms();
             else if (id === "policy") onPolicy();
+            else if (id === "ledger") onLedger();
             else if (id === "rename") onRename();
             else if (id === "delete") onDelete();
           },
@@ -563,6 +572,10 @@ window.__ModuleLoader__.load({
       const [policyBusy, setPolicyBusy] = useState(false);
       const [policyError, setPolicyError] = useState(null);
       const [policyPreview, setPolicyPreview] = useState(null);
+      const [ledgerTarget, setLedgerTarget] = useState(null);
+      const [ledgerEntries, setLedgerEntries] = useState([]);
+      const [ledgerBusy, setLedgerBusy] = useState(false);
+      const [ledgerError, setLedgerError] = useState(null);
       const [renameTarget, setRenameTarget] = useState(null);
       const [renameDraft, setRenameDraft] = useState("");
       const [renaming, setRenaming] = useState(false);
@@ -624,6 +637,17 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         return () => { cancelled = true; };
       }, [policyTarget]);
+      useEffect(() => {
+        if (ledgerTarget === null) return void 0;
+        let cancelled = false;
+        fetch('/dsh-workspace-vfs/ledger?workspaceId=' + encodeURIComponent(ledgerTarget.workspaceId) + '&limit=50')
+          .then((response) => response.json())
+          .then((body) => {
+            if (cancelled || body === null || body.ok !== true || !Array.isArray(body.entries)) return;
+            setLedgerEntries(body.entries);
+          }).catch(() => {});
+        return () => { cancelled = true; };
+      }, [ledgerTarget]);
       useEffect(() => {
         let cancelled = false;
         fetch('/dsh-workspace-vfs/state').then((response) => response.json()).then((body) => {
@@ -840,6 +864,11 @@ window.__ModuleLoader__.load({
                             setPolicyAllow("");
                             setPolicyHide("");
                             setPolicyEffective(null);
+                          },
+                          onLedger: () => {
+                            setLedgerTarget(view);
+                            setLedgerEntries([]);
+                            setLedgerError(null);
                           },
                           onRename: () => {
                             setRenameError(null);
@@ -1138,6 +1167,18 @@ window.__ModuleLoader__.load({
           })
           .catch((reason) => { setPolicyError(reasonText(reason)); })
           .finally(() => { setPolicyBusy(false); });
+      };
+      const answerLedger = (id, approved) => {
+        if (ledgerBusy) return;
+        setLedgerBusy(true);
+        setLedgerError(null);
+        postJson('/dsh-workspace-vfs/ledger/answer', { id, approved })
+          .then((body) => {
+            const entry = body.entry;
+            setLedgerEntries(entries => entries.map(item => item.id === id ? { ...item, ...(entry === undefined ? {} : entry) } : item));
+          })
+          .catch((reason) => { setLedgerError(reasonText(reason)); })
+          .finally(() => { setLedgerBusy(false); });
       };
       const savePerms = () => {
         if (permTarget === null || permBusy) return;
@@ -1667,6 +1708,34 @@ window.__ModuleLoader__.load({
               /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 2, fontSize: 12, maxHeight: 120, overflowY: "auto" }, children: policyPreview.hidden.matched.slice(0, 10).map((path) => /* @__PURE__ */ jsx("span", { children: "− " + path }, "h" + path)) }),
               /* @__PURE__ */ jsx("p", { className: css.dialogError, role: "alert", children: TEXT.policyWarning }),
               policyError === null ? null : /* @__PURE__ */ jsx("div", { className: css.dialogError, role: "alert", children: policyError })
+            ] })
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          Modal,
+          {
+            open: ledgerTarget !== null,
+            onClose: () => {
+              if (!ledgerBusy) setLedgerTarget(null);
+            },
+            closeLabel: TEXT.close,
+            title: TEXT.ledgerTitle,
+            footer: /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: ledgerBusy, onClick: () => {
+              setLedgerTarget(null);
+            }, children: TEXT.close }),
+            children: /* @__PURE__ */ jsxs("div", { className: css.dialogBody, children: [
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.ledgerHint }),
+              ledgerEntries.length === 0 ? /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.ledgerEmpty }) : null,
+              /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 6, fontSize: 12, maxHeight: 300, overflowY: "auto" }, children: ledgerEntries.map((entry) => /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8 }, children: [
+                /* @__PURE__ */ jsx("span", { style: { flex: 1 }, children: "#" + entry.id + " · " + entry.kind + " · " + entry.status + (entry.detail !== null && typeof entry.detail === "object" && typeof entry.detail.command === "string" ? " · " + entry.detail.command : "") }),
+                entry.status === "pending" ? /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: ledgerBusy, onClick: () => {
+                  answerLedger(entry.id, true);
+                }, children: TEXT.ledgerApprove }) : null,
+                entry.status === "pending" ? /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: ledgerBusy, onClick: () => {
+                  answerLedger(entry.id, false);
+                }, children: TEXT.ledgerReject }) : null
+              ] }, entry.id)) }),
+              ledgerError === null ? null : /* @__PURE__ */ jsx("div", { className: css.dialogError, role: "alert", children: ledgerError })
             ] })
           }
         ),
