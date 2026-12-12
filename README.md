@@ -87,18 +87,21 @@ take an explicit session id and resolve it through the workspace table, so they
 do not share it.
 
 It also matches **session titles**, not just message text: the sidebar makes a
-session title selectable (and offers "复制标题" / "复制会话引用"), so the intended
-workflow is to paste a title into another conversation and ask about it. When the
-title was renamed, or the model-generated title never appears verbatim in a
-message, content search alone would miss it; the tool folds the readable
-sessions' titles in one bounded batch and reports a `Title match` entry with the
-session id, ready for `session_event_search`.
+session title selectable (and the session menu copies a reference as
+`title · workspace title`), so the intended workflow is to paste that reference
+into another conversation and ask about it. When the title was renamed, or the
+model-generated title never appears verbatim in a message, content search alone
+would miss it; the tool folds the readable sessions' titles in one bounded batch
+and reports a `Title match` entry with the session id, ready for
+`session_event_search`.
 
 Titles are not unique — a re-imported conversation or a copied title can exist in
-two workspaces. Every hit therefore names its `Workspace:` (the session cwd anchor)
-and `Created:` time, and `session_search({ query, path })` narrows the search to the
-one workspace that owns `path` (an unknown path, or one you may not read, is an
-error instead of a silent broad search).
+two workspaces. Every hit therefore names its `Workspace:` (the workspace **title**,
+never the physical anchor) and `Created:` time, and
+`session_search({ query, workspace })` narrows the search to one workspace: the
+param accepts its exact title or a host path inside it. An unknown address, a
+title shared by several workspaces, or an unreadable workspace is an error
+instead of a silent broad search.
 
 **Session identity is the session's own cwd, not its working directory.** A
 subagent spawned with a different `cwd` keeps its parent session's identity, so
@@ -334,7 +337,7 @@ every host-side module.
 
 ## Tests
 
-130 assertions, no framework:
+131 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain

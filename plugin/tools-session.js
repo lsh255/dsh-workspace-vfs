@@ -91,14 +91,14 @@ async function titlesOf(ctx, ids) {
   return titles
 }
 
-function formatHit(hit, index, titles) {
+function formatHit(hit, index, titles, workspaceTitle) {
   const id = hit.header.id
   const parent = hit.header.parentSession === undefined ? 'root' : hit.header.parentSession
   const availability = [hit.live ? 'live' : '', hit.persisted ? 'persisted' : ''].filter(value => value !== '').join(', ') || 'unavailable'
   const match = hit.bestMatch
   return [
     String(index + 1) + '. Session ' + id + ' — ' + (titles.get(id) ?? 'untitled'),
-    '   Workspace: ' + (hit.header.cwd ?? 'unknown'),
+    '   Workspace: ' + workspaceTitle,
     '   Created: ' + createdAtText(hit.header.createdAt),
     '   Parent: ' + parent,
     '   Availability: ' + availability,
@@ -133,30 +133,98 @@ function pathKey(path) {
 }
 
 /**
- * The readable workspace roots one search may cover, optionally narrowed to the
- * single workspace that owns `requestedPath`.
+ * Readable workspace roots one search may cover, optionally narrowed to one
+ * workspace addressed by its exact display title or by a host path inside it.
  *
- * Two workspaces can hold different sessions with the same title (an imported
- * conversation re-imported elsewhere, a copied title). A path is the only
- * unambiguous workspace address (`SessionHeader.cwd` is an anchor), so the
- * caller can name one and get exactly its sessions; an unknown or unreadable
- * workspace is refused instead of silently searched broadly.
+ * Two workspaces can hold sessions with the same title (an imported
+ * conversation re-imported elsewhere, a copied title), and the sidebar
+ * reference copies `title · workspace title` — never an anchor path. So the
+ * address here is a title first, with the authoritative host path still
+ * accepted for programmatic callers. An unknown or unreadable address is
+ * refused instead of silently searching broadly; a title shared by several
+ * workspaces asks for the path rather than guessing.
  *
  * @param {any} svc the workspace service.
  * @param {any} caller caller record.
- * @param {unknown} requestedPath optional host path typed by the caller.
+ * @param {unknown} requested optional workspace title or host path.
  * @returns {Promise<string[]>} readable workspace roots.
- * @throws {Error} when `requestedPath` names no workspace, or one this caller may not read.
+ * @throws {Error} when the address is unknown, ambiguous, or not readable.
  */
-async function cwdsFor(svc, caller, requestedPath) {
+async function cwdsFor(svc, caller, requested) {
   const cwds = readableCwdsOf(svc, caller)
-  const path = typeof requestedPath === 'string' ? requestedPath.trim() : ''
-  if (path === '') return cwds
-  const owner = await svc.workspaceForPath(path)
-  if (owner === undefined || owner === null) throw new Error('no workspace contains "' + path + '"')
-  const narrowed = cwds.filter(cwd => pathKey(cwd) === pathKey(owner.anchor))
-  if (narrowed.length === 0) throw new Error('workspace "' + String(owner.anchor) + '" is not readable from this session')
+  const address = typeof requested === 'string' ? requested.trim() : ''
+  if (address === '') return cwds
+  const owner = await svc.workspaceForPath(address)
+  let anchor
+  if (owner !== undefined && owner !== null) {
+    anchor = owner.anchor
+  } else {
+    const matches = anchorsTitled(svc, address)
+    if (matches.length === 0) throw new Error('no workspace "' + address + '" is known (pass its exact title or a host path inside it)')
+    if (matches.length > 1) throw new Error('workspace title "' + address + '" matches ' + String(matches.length) + ' workspaces; pass a host path inside it instead')
+    anchor = matches[0]
+  }
+  const narrowed = cwds.filter(cwd => pathKey(cwd) === pathKey(anchor))
+  if (narrowed.length === 0) throw new Error('workspace "' + address + '" is not readable from this session')
   return narrowed
+}
+
+/**
+ * Anchors of the workspaces whose display title equals `title`.
+ * @param {any} svc the workspace service.
+ * @param {string} title exact display title (case-insensitive).
+ * @returns {string[]} matching anchors.
+ */
+function anchorsTitled(svc, title) {
+  const wanted = title.toLowerCase()
+  const store = svc.store
+  if (store === undefined || store === null || typeof store.entries !== 'function') return []
+  const anchors = []
+  for (const [, entry] of store.entries()) {
+    if (entry === undefined || entry === null) continue
+    if (typeof entry.title !== 'string' || typeof entry.anchor !== 'string') continue
+    if (entry.title.toLowerCase() === wanted) anchors.push(entry.anchor)
+  }
+  return anchors
+}
+
+/**
+ * The display title of the workspace that owns `cwd`.
+ *
+ * Search results name the workspace by title, not by anchor: the sidebar is a
+ * user-facing surface and an anchor is a physical path the user does not want
+ * sprayed into pasted references or transcripts.
+ *
+ * @param {any} svc the workspace service.
+ * @param {string} cwd session cwd (a workspace anchor).
+ * @returns {Promise<string>} the workspace title, or 'unknown'.
+ */
+async function workspaceTitleOf(svc, cwd) {
+  try {
+    const owner = await svc.workspaceForPath(String(cwd ?? ''))
+    if (owner === undefined || owner === null) return 'unknown'
+    const store = svc.store
+    const entry = store !== undefined && store !== null && typeof store.get === 'function' ? store.get(owner.wsId) : undefined
+    return entry !== undefined && entry !== null && typeof entry.title === 'string' && entry.title !== '' ? entry.title : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * Map every distinct session cwd to its workspace title, one lookup per anchor.
+ * @param {any} svc the workspace service.
+ * @param {(string | undefined)[]} cwds session cwds.
+ * @returns {Promise<Map<string, string>>} path key to workspace title.
+ */
+async function workspaceTitlesOf(svc, cwds) {
+  const titles = new Map()
+  for (const cwd of cwds) {
+    const key = pathKey(cwd)
+    if (titles.has(key)) continue
+    titles.set(key, await workspaceTitleOf(svc, cwd))
+  }
+  return titles
 }
 
 /**
@@ -235,11 +303,11 @@ async function titleHitsOf(ctx, cwds, needle, seenIds, callerId, signal) {
  * @param {number} index zero-based position in the whole result.
  * @returns {string} the formatted entry.
  */
-function formatTitleHit(hit, index) {
+function formatTitleHit(hit, index, workspaceTitle) {
   const availability = [hit.live ? 'live' : '', hit.persisted ? 'persisted' : ''].filter(value => value !== '').join(', ') || 'unavailable'
   return [
     String(index + 1) + '. Session ' + hit.id + ' — ' + hit.title,
-    '   Workspace: ' + (hit.cwd ?? 'unknown'),
+    '   Workspace: ' + workspaceTitle,
     '   Created: ' + createdAtText(hit.createdAt),
     '   Title match (no message hit); availability: ' + availability,
     '   Read it with session_event_search({ "sessionId": "' + hit.id + '", "query": "…" }).',
@@ -262,12 +330,12 @@ export function apply(ctx) {
 
   register({
     name: 'session_search',
-    description: 'Search prior sessions the caller workspace may read, by message text and by session title. Every hit names its workspace; pass path to search one workspace only.',
+    description: 'Search prior sessions the caller workspace may read, by message text and by session title. Every hit names its workspace; pass workspace to search one workspace only.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Literal full-text query over prior session history.' },
-        path: { type: 'string', description: 'Only search sessions in the workspace that owns this host path.' },
+        workspace: { type: 'string', description: 'Only search sessions in this workspace: its exact title, or a host path inside it.' },
         session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional session ids to include.' },
         created_at_from: { type: 'string', description: 'Inclusive ISO 8601 lower bound on session creation.' },
         created_at_to: { type: 'string', description: 'Inclusive ISO 8601 upper bound on session creation.' },
@@ -280,7 +348,7 @@ export function apply(ctx) {
     async execute(args, exec) {
       const svc = await serviceOf(ctx)
       const caller = await describeCaller(svc, exec)
-      const cwds = await cwdsFor(svc, caller, args.path)
+      const cwds = await cwdsFor(svc, caller, args.workspace)
       if (cwds.length === 0) return 'No prior session matches found.'
       const sessionFilters = [{ kind: 'cwd', values: cwds }]
       if (Array.isArray(args.session_ids) && args.session_ids.length > 0) {
@@ -305,9 +373,11 @@ export function apply(ctx) {
       const titleHits = await titleHitsOf(ctx, cwds, String(args.query ?? ''), new Set(items.map(hit => hit.header.id)), caller.sessionId, exec.signal)
       if (items.length === 0 && titleHits.length === 0) return 'No prior session matches found.'
       const titles = await titlesOf(ctx, items.map(hit => hit.header.id))
+      const workspaceTitles = await workspaceTitlesOf(svc, [...items.map(hit => hit.header.cwd), ...titleHits.map(hit => hit.cwd)])
+      const labelOf = cwd => workspaceTitles.get(pathKey(cwd)) ?? 'unknown'
       const lines = ['Session search results (' + String(items.length + titleHits.length) + '):']
-        .concat(items.map((hit, index) => formatHit(hit, index, titles)))
-      for (let index = 0; index < titleHits.length; index++) lines.push(formatTitleHit(titleHits[index], items.length + index))
+        .concat(items.map((hit, index) => formatHit(hit, index, titles, labelOf(hit.header.cwd))))
+      for (let index = 0; index < titleHits.length; index++) lines.push(formatTitleHit(titleHits[index], items.length + index, labelOf(titleHits[index].cwd)))
       return lines.join('\n')
     },
   })

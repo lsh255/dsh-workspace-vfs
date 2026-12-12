@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（下方 §1.2） |
-| 测试 | `node test/run.mjs` … 8 个文件，共 **130** 条断言 |
+| 测试 | `node test/run.mjs` … 8 个文件，共 **131** 条断言 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
 
@@ -134,10 +134,10 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 测试 `test/search.mjs`（10 条）。
 
 **同名标题消歧（2026-12-12）**：用户发现 DSH_workspace 与 websession 各有一条《基模变强后剩余价值》。
-修法：`session_search` 的每条命中都带 `Workspace:`（会话 cwd 锚点）与 `Created:`；
-新增 `path` 参数把搜索**归一到一个工作区**（未知/不可读直接报错，不放宽成全局）；
-侧栏菜单加 **复制会话引用**（标题 · 工作区名 · 锚点路径）。教训见 PITFALLS §17：
-**标题不是主键，工作区 + 时间才是**。
+修法：`session_search` 的每条命中都带 `Workspace:`（**工作区标题**，不放锚点）与 `Created:`；
+新增 `workspace` 参数（工作区标题或锚点内宿主路径）把搜索**归一到一个工作区**，未知/标题重名/不可读都报错；
+侧栏菜单只留 **复制会话引用**，复制 `标题 · 工作区名`（**不带锚点路径**，避免物理路径外泄）。
+教训见 PITFALLS §17：**标题不是主键，工作区 + 时间才是**。
 
 **工具 schema 修正**（事故善后）：8 个工具（glob/grep + 5 个会话 + workspace_access）
 的 `parameters` 全部从裸属性表改成 JSON Schema object root，`lib/tool-schema.js`
@@ -180,7 +180,7 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → 要**重启 DSH**；只有 `client.js` → **F5 刷新**。
    一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，130 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，131 条，改完必须全绿；
    新增工具务必测 `execute()` 本身（我们曾因只测注册漏掉一个必崩的 bug），
    **参数 schema 由 `test/schema.mjs` 兜住**（裸属性表会让每个回合 400）。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root

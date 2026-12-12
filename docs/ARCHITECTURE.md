@@ -205,9 +205,9 @@ base=read  ──push(write,需批准)──▶ write ──pop()──▶ read
 标题支持缺失/失败时静默降级为只搜内容。
 
 **同名标题**（导入/复制很常见）会同时返回多条；每条内容命中与标题命中都带
-`Workspace:`（会话 cwd 锚点）和 `Created:`，用来区分。要精确限定到一个工作区，传
-`session_search({ query, path })`：`path` 按「它所属的工作区」归一，只搜那个锚点；
-未知路径或不可读工作区**报错**，不会悄悄放宽成全局搜索。
+`Workspace:`（**工作区标题**，不是锚点路径）和 `Created:`，用来区分。要精确限定到一个工作区，
+传 `session_search({ query, workspace })`：`workspace` 接受**工作区标题**或锚点内的宿主路径，
+只搜那个锚点；未知地址、标题被多个工作区共用、或不可读，都会**报错**而不是猜。
 
 **身份规则**：会话身份 = `session.header.cwd`，不是当前工作目录。
 子代理进子工作区干活，会话身份仍是父会话（见踩坑 §7）。
@@ -281,9 +281,9 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 - 所有写操作走 `/dsh-workspace-vfs/*` 路由；"物理磁盘创建"走宿主网关（人类专属）；
 - 标签规则：`workspaceLabel(view, trail)` —— **title 优先**，路径尾段只做兜底；
 - **会话标题可选取**：`.wst-sessionTitle` 覆盖行级 `user-select: none`，并拒绝从标题发起的行拖拽
-  （拖拽只用于排序，不能抢占文本选择）；有选区时行的 click 不打开会话；会话菜单多一项
-  **复制标题**，方便把标题粘到别的会话里问"这条会话你能看到吗"（配套见 §8 标题匹配）；
-  另有 **复制会话引用**，复制 `标题 · 工作区 名称 · 锚点路径`，同名会话靠路径区分。
+  （拖拽只用于排序，不能抢占文本选择）；有选区时行的 click 不打开会话；会话菜单只有一项复制动作
+  **复制会话引用**，复制 `标题 · 工作区名`——**不带锚点路径**（物理路径不该被粘进对话）；
+  粘贴回来后用 §8 的 `workspace` 参数区分同名会话。
 - 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档；
 - 标题行右侧两个 `iconButton`：**刷新**（重新加载客户端，重新同步工作区与 session 列表）与**新建工作区**；
   session 列表由宿主的 client store 推送，客户端侧没有单独的"重拉列表" API，所以刷新按钮走整页 reload
@@ -299,11 +299,11 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `test/shell.mjs` | 11 | 虚拟 shell（未启用，保留） |
 | `test/runner.mjs` | 7 | 受控 runner（回收、超时、环境清洗、审计） |
 | `test/smoke.mjs` | 19 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 |
-| `test/session.mjs` | 29 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 path 归一 |
+| `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **130** | 无框架，纯 `node:assert` |
+| 合计 | **131** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；

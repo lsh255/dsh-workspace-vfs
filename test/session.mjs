@@ -24,10 +24,10 @@ const SIBLING = 'D:\\work\\sibling'
 
 function table() {
   return {
-    parent: { anchor: PARENT, grants: { canRead: [], readableBy: [] }, host: true },
-    child: { anchor: CHILD, grants: { canRead: [], readableBy: ['parent'] }, host: false },
-    grandchild: { anchor: GRANDCHILD, grants: { canRead: [], readableBy: ['child'] }, host: false },
-    sibling: { anchor: SIBLING, grants: { canRead: [], readableBy: [] }, host: false },
+    parent: { anchor: PARENT, title: 'proj', grants: { canRead: [], readableBy: [] }, host: true },
+    child: { anchor: CHILD, title: 'vfs-demo', grants: { canRead: [], readableBy: ['parent'] }, host: false },
+    grandchild: { anchor: GRANDCHILD, title: 'nested', grants: { canRead: [], readableBy: ['child'] }, host: false },
+    sibling: { anchor: SIBLING, title: 'sibling', grants: { canRead: [], readableBy: [] }, host: false },
   }
 }
 
@@ -358,13 +358,15 @@ await test('a quoted session title finds a session no message mentions', async (
   assert.match(value, /Session search results \(1\):/)
   assert.match(value, /Title match \(no message hit\)/)
   assert.match(value, /Session s2 — 检查并写入 test\.txt 文件/)
-  assert.match(value, /Workspace: D:\\work\\proj\\vfs-demo/)
+  assert.match(value, /Workspace: vfs-demo/, 'the hit names the workspace title, never its anchor')
+  assert.doesNotMatch(value, /D:\\/, 'a physical anchor must not reach the transcript')
   assert.doesNotMatch(value, /s9/, 'a session outside the readable workspaces must not appear')
 })
 
-await test('the path filter separates two sessions that share a title', async () => {
+await test('the workspace filter separates two sessions that share a title', async () => {
   // Two workspaces may both hold a session called "同名标题" (a re-import, a
-  // copied title). The path is the only unambiguous workspace address.
+  // copied title). The sidebar reference names the workspace by title; a host
+  // path is still accepted for programmatic callers.
   const records = new Map([
     ['s2', record('s2', PARENT)],
     ['s3', record('s3', CHILD)],
@@ -375,24 +377,40 @@ await test('the path filter separates two sessions that share a title', async ()
     async searchSessions() { return { items: [] } },
   })
   const options = { cwd: PARENT, sessionId: 'p1', sessionQuery }
-  const parentOnly = await runTool('session_search', { query: '同名标题', path: PARENT }, options)
+  const parentOnly = await runTool('session_search', { query: '同名标题', workspace: 'proj' }, options)
   assert.match(parentOnly.value, /Session s2/)
   assert.doesNotMatch(parentOnly.value, /Session s3/)
-  assert.match(parentOnly.value, /Workspace: D:\\work\\proj\b/)
-  const childOnly = await runTool('session_search', { query: '同名标题', path: CHILD }, options)
-  assert.match(childOnly.value, /Session s3/)
-  assert.doesNotMatch(childOnly.value, /Session s2/)
+  assert.match(parentOnly.value, /Workspace: proj\b/)
+  const childByTitle = await runTool('session_search', { query: '同名标题', workspace: 'vfs-demo' }, options)
+  assert.match(childByTitle.value, /Session s3/)
+  assert.doesNotMatch(childByTitle.value, /Session s2/)
+  const childByPath = await runTool('session_search', { query: '同名标题', workspace: CHILD }, options)
+  assert.match(childByPath.value, /Session s3/)
+  assert.doesNotMatch(childByPath.value, /Session s2/)
 })
 
-await test('an unknown path is refused instead of searched broadly', async () => {
+await test('an unknown workspace is refused instead of searched broadly', async () => {
   let caught
   try {
-    await runTool('session_search', { query: '同名标题', path: 'D:\\nowhere' }, { sessionQuery: queryOf() })
+    await runTool('session_search', { query: '同名标题', workspace: 'D:\\nowhere' }, { sessionQuery: queryOf() })
   } catch (error) {
     caught = error
   }
-  assert.ok(caught, 'an unknown workspace path must throw')
-  assert.match(caught.message, /no workspace contains/)
+  assert.ok(caught, 'an unknown workspace must throw')
+  assert.match(caught.message, /no workspace/)
+})
+
+await test('an ambiguous workspace title is refused, not guessed', async () => {
+  const workspaces = table()
+  workspaces.twin = { anchor: 'D:\\work\\twin', title: 'proj', grants: { canRead: [], readableBy: [] }, host: false }
+  let caught
+  try {
+    await runTool('session_search', { query: '同名标题', workspace: 'proj' }, { workspaces, cwd: PARENT, sessionId: 'p1', sessionQuery: queryOf() })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught, 'a shared title must throw')
+  assert.match(caught.message, /matches 2 workspaces/)
 })
 
 await test('session_event_search formats event hits under the target title', async () => {

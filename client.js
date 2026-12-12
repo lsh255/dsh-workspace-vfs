@@ -125,7 +125,6 @@ window.__ModuleLoader__.load({
       menuDelete: "\u5220\u9664\u5DE5\u4F5C\u533A",
       menuFork: "\u5206\u53C9\u4F1A\u8BDD",
       menuArchiveSession: "\u5F52\u6863\u4F1A\u8BDD",
-      menuCopyTitle: "\u590D\u5236\u6807\u9898",
       menuCopyRef: "\u590D\u5236\u4F1A\u8BDD\u5F15\u7528",
       cancel: "\u53D6\u6D88",
       rename: "\u91CD\u547D\u540D",
@@ -425,7 +424,6 @@ window.__ModuleLoader__.load({
       pinned,
       onTogglePin,
       onRename,
-      onCopyTitle,
       onCopyReference,
       onFork,
       onArchive
@@ -446,7 +444,6 @@ window.__ModuleLoader__.load({
           items: [
             ...pinItem,
             { id: "rename", label: TEXT.menuRename, icon: /* @__PURE__ */ jsx(IconEditOutline16, {}) },
-            { id: "copy", label: TEXT.menuCopyTitle },
             { id: "copyRef", label: TEXT.menuCopyRef },
             { id: "fork", label: TEXT.menuFork, icon: /* @__PURE__ */ jsx(IconBranchOutline16, {}) },
             { id: "archive", label: TEXT.menuArchiveSession, icon: /* @__PURE__ */ jsx(IconArchiveOutline20, { size: 16 }) }
@@ -455,7 +452,6 @@ window.__ModuleLoader__.load({
             onOpenChange(false);
             if (id === "pin") onTogglePin();
             else if (id === "rename") onRename();
-            else if (id === "copy") onCopyTitle();
             else if (id === "copyRef") onCopyReference();
             else if (id === "fork") onFork();
             else if (id === "archive") onArchive();
@@ -907,11 +903,8 @@ window.__ModuleLoader__.load({
                           setRenameTarget({ kind: "session", session, title });
                           setRenameDraft(session.displayTitle);
                         },
-                        onCopyTitle: () => {
-                          copyTitle(title);
-                        },
                         onCopyReference: () => {
-                          copyTitle(title + " \xB7 \u5DE5\u4F5C\u533A " + view.title + " \xB7 " + view.path);
+                          copyTitle(title + " \xB7 " + view.title);
                         },
                         onFork: () => {
                           runAction(TEXT.menuFork, () => forkSession(session.id));
