@@ -355,7 +355,7 @@ every host-side module.
 
 ## Tests
 
-139 assertions, no framework:
+140 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

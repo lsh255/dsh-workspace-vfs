@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { WorkspaceVfs } from '../index.js'
 import { WorkspaceFileSystem } from '../plugin/fs.js'
 import { WorkspaceShell } from '../plugin/shell.js'
+import { apply as applyShell } from '../plugin/shell.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -298,6 +299,26 @@ await test('an unowned working directory is refused, not run on the host', async
   assert.equal(result.exitCode, 2)
   assert.match(result.stderr.text, /no workspace owns the working directory/)
   assert.equal(result.stdout.text, '')
+})
+
+await test('the preset PowerShell tool is denied in every agent scope', async () => {
+  // The agent preset registers tool-pwsh in the preset scope, which a profile
+  // patch cannot disable; the POSIX workspace shell therefore denies it per
+  // agent. That scope-local restriction hides the ancestor tool only.
+  const restricitions = []
+  const events = new Map()
+  const pluginCtx = {
+    get: () => undefined,
+    provide: () => {},
+    logger: { warn() {} },
+    on(event, handler) { events.set(event, handler) },
+  }
+  applyShell(pluginCtx)
+  await events.get('agent/created')({ agent: { id: 'a1', ctx: { tools: { restrict(filter) { restricitions.push(filter) } } } } })
+  assert.deepEqual(restricitions, [{ deny: ['pwsh'] }])
+  // A composition without that tool answers "unknown tool": tolerated.
+  await events.get('agent/created')({ agent: { id: 'a2', ctx: { tools: { restrict() { throw new Error('tool "pwsh" is not known') } } } } })
+  assert.equal(restricitions.length, 1)
 })
 
 await rm(base, { recursive: true, force: true })

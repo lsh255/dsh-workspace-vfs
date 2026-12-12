@@ -300,12 +300,12 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `test/run.mjs` | 31 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
 | `test/runner.mjs` | 9 | 受控 runner（回收、超时、env allowlist、stdin、审计） |
-| `test/smoke.mjs` | 24 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器**（内建、runner、env、句柄） |
+| `test/smoke.mjs` | 25 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器**（内建、runner、env、句柄、pwsh 限制） |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **139** | 无框架，纯 `node:assert` |
+| 合计 | **140** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；
@@ -363,6 +363,11 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   每次运行审计 `unconfined: true`，P1 接 Job object/ACL。
 - **PTC 不受影响**：`run_code` 经 `ctx.subprocess` 起 worker，仍是宿主进程；每次运行按
   trusted-code 处理，README 明示。
+- **preset 里的 `tool-pwsh` 改不到**：托管块只作用于 base 组合，agent preset 是独立的 loader
+  子树。真机上因此仍会看到 `pwsh` 工具（执行的是 POSIX shell）。插件在 `agent/created` 里
+  `tools.restrict({ deny: ['pwsh'] })` 按 agent 隐藏它——与 glob/grep 的 per-agent 注册同一套思路。
+- **`cd` 之后再跑外部命令**：runner 用 `VirtualShell` 返回的当前 `cwd` 物化 scratch，而不是请求
+  最初的 workdir；否则 `cd sub; node x` 会跑错目录（真机验证时踩到过）。
 
 ---
 

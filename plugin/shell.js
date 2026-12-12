@@ -162,7 +162,9 @@ export class WorkspaceShell {
             world,
             wsId: owner.wsId,
             argv: result.unknown,
-            cwd: owner.vpath,
+            // The line may have `cd`-ed before this stage; run there, not at
+            // the request's original working directory.
+            cwd: typeof result.cwd === 'string' && result.cwd !== '' ? result.cwd : owner.vpath,
             signal: spec.signal,
             timeoutMs,
             extraEnv: env,
@@ -226,11 +228,16 @@ export const name = 'workspace-vfs-shell'
 export const inject = ['workspaceVfs']
 
 /**
- * Publish the provider as ctx.shell.
+ * Publish the provider as ctx.shell, and keep the PowerShell tool out of every
+ * agent.
  *
- * The stock `pwsh-sandbox` (Windows) / `bash-sandbox` (POSIX) rows are disabled
- * by the managed block while this file exists; providing `shell` without that
- * would be a duplicate-service error.
+ * The stock `pwsh-sandbox` (the Windows `ctx.shell` provider) is disabled by the
+ * managed block while this file exists; providing `shell` without that would be
+ * a duplicate-service error. The **agent preset** also registers its own
+ * `tool-pwsh` inside the preset scope, which a profile patch cannot reach (the
+ * preset is a separate loader subtree). The workspace shell speaks a POSIX
+ * command language, so that tool is denied in each agent's own scope instead:
+ * a scoped restriction hides ancestor tools for that agent only.
  *
  * @param {any} ctx host context.
  * @param {any} [config] provider config.
@@ -240,4 +247,22 @@ export function apply(ctx, config = {}) {
   const provider = new WorkspaceShell(ctx, config)
   if (typeof ctx.provide === 'function') ctx.provide('shell', provider)
   else ctx.reflect.provide('shell', provider)
+  if (typeof ctx.on !== 'function') return
+  ctx.on('agent/created', (payload) => {
+    const agent = payload !== undefined && payload !== null ? payload.agent : undefined
+    const scoped = agent !== undefined && agent !== null ? agent.ctx : undefined
+    const tools = scoped !== undefined && scoped !== null ? scoped.tools : undefined
+    if (tools === undefined || tools === null || typeof tools.restrict !== 'function') return
+    try {
+      // A restriction is intersected with inherited ones; an agent cannot
+      // re-add a denied tool, and our own scoped registrations stay visible.
+      tools.restrict({ deny: ['pwsh'] })
+    } catch (error) {
+      // A build without the preset's pwsh row answers "unknown tool"; the tool
+      // is already absent, so this is not a failure.
+      try {
+        ctx.logger?.warn?.('[workspace-vfs] pwsh restriction skipped: ' + String(error && error.message || error))
+      } catch { /* logging is best effort */ }
+    }
+  })
 }

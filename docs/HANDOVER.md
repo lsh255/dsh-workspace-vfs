@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（下方 §1.2） |
-| 测试 | `node test/run.mjs` … 8 个文件，共 **139** 条断言 |
+| 测试 | `node test/run.mjs` … 8 个文件，共 **140** 条断言 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
 
@@ -127,7 +127,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 `workspace-vfs-shell`）；命令走工作区 world（内建 + 受控 runner）。runner 的 env 从黑名单改成
 **allowlist**（`KEEP_ENV` + `envAllow` + 每次 `extraEnv`）。**Windows 上命令语法从 PowerShell
 变成 POSIX**。`ctx.subprocess` 不动（PTC 用），`run_code` 仍是宿主并按 unconfined 记录。
-测试 139 条（smoke 24、runner 9、run 32）。
+测试 140 条（smoke 25、runner 9、run 32）。
 
 **下一步：真机重启验证**（退出 DSH → `INSTALL.cmd` 写入新托管块 → 启动），
 验证 `bash` 在子工作区只看到本世界、env 里没有宿主密钥、`run_code` 仍可用。
@@ -192,7 +192,7 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → 要**重启 DSH**；只有 `client.js` → **F5 刷新**。
    一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，139 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，140 条，改完必须全绿；
    新增工具务必测 `execute()` 本身（我们曾因只测注册漏掉一个必崩的 bug），
    **参数 schema 由 `test/schema.mjs` 兜住**（裸属性表会让每个回合 400）。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root

@@ -433,3 +433,10 @@ parameters: {
 2. 换命令语言就换工具：POSIX shell 不能假装是 PowerShell；
 3. 安全默认是 allowlist——"名字不像密钥"不是理由。
 
+**补充（真机验证发现）**：托管块只能改 **base 组合**的行；**agent preset 是独立的 loader
+子树**（`preset-cordis` 的 `config.plugins`），里面的 `tool-pwsh` 用 profile patch **改不到**。
+真机表现：`ctx.shell` 已经被工作区接管，但模型仍有 `pwsh` 工具，执行的是 POSIX 命令语言
+（`Get-ChildItem` 直接失败）。修法：在 `agent/created` 里用
+`agent.ctx.tools.restrict({ deny: ['pwsh'] })` 按 agent 隐藏——scoped restriction 能遮住
+preset/全局层的工具，且只影响该 agent。
+
