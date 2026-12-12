@@ -114,6 +114,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 | **2026-12-12 事故** | 重启后任意一轮报 `Invalid schema for function 'glob'`（裸参数表 + `pattern` 撞关键字） | **已定位并修**：PITFALLS §15；用户当时重装 DSH + 去掉托管块才恢复 |
 | **真机 glob/grep 接管** | 重启后实测（2026-12-12，托管块已恢复） | 本轮对话正常；`glob` 返回**排序的相对路径**、`grep` 返回 `file:line: text`（都是本插件格式）；在 vfs-demo 里 glob/grep 看不到父区物理文件，`path:'..'` 夹回世界根，绝对父路径报 `cross-workspace read: / is not readable` |
 | **真机 shell 接管（P0-1）** | 重启后实测（2026-12-13） | `bash` 可用：`pwd` → `/build/dsh-workspace-vfs`（虚拟路径）；`pwsh` 报 `unknown tool`（按 agent 限制生效）；`cd test; node ...` 在该目录执行（cwd 修复生效）；审计 `runner-run` 带 `unconfined: true` |
+| **真机策略（P0-3）** | 重启后实测（2026-12-13，vfs-demo） | `deny: ['rm*']` → `rm` 被拒（exit 126，stderr 带规则）；`hidePaths: ['*.env']` → `ls`/`cat`/`read` 全部看不到（`HiddenWorld` 生效）；预览用 53 条审计算出 35 条会被 `node*` 拦下、`/x.env` 将不可见 |
 | **真机 env allowlist（P0-2）** | 子进程打印 `process.env` | 只有 `KEEP_ENV` + 注入的 `DSH_*` + Node/libuv 自补的 Windows 必需变量；没有宿主密钥 |
 | **run_code（PTC）** | 本会话没有该工具，未实测 | `ctx.subprocess` 未接管，按设计仍是宿主通道（README 已写明） |
 
