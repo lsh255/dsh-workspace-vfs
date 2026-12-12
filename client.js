@@ -146,7 +146,27 @@ window.__ModuleLoader__.load({
       hoverCreated: "\u521B\u5EFA\u4E8E {time}",
       countSessions: "{n} \u4E2A\u4F1A\u8BDD",
       countChildren: "{n} \u4E2A\u5B50\u5DE5\u4F5C\u533A",
-      refresh: "\u5237\u65B0\u5DE5\u4F5C\u533A\u4E0E\u4F1A\u8BDD"
+      refresh: "\u5237\u65B0\u5DE5\u4F5C\u533A\u4E0E\u4F1A\u8BDD",
+      menuPolicy: "策略",
+      policyTitle: "工作区策略",
+      policyCeiling: "DSH 权限 preset 是上限：这些规则只能在它之上收窄；子工作区只能继承父级并进一步收窄，不能放宽。",
+      policyDenyLabel: "禁止的命令（每行一个，前缀/通配 *，例如 git push*）",
+      policyAllowLabel: "只允许的命令（可选；留空 = 上限内全部允许）",
+      policyHideLabel: "隐藏的路径（每行一个 glob，例如 /secrets/** 或 *.env；隐藏 = 不存在）",
+      policySave: "保存…",
+      policyPreviewTitle: "确认策略",
+      policyPreviewIntro: "将保存以下规则：",
+      policyPreviewNone: "（没有规则）",
+      policyImpactCommands: "最近 {total} 次运行中，{blocked} 条会被拦下：",
+      policyImpactNoCommands: "最近 {total} 次运行不会被新规则拦下。",
+      policyImpactHidden: "以下 {count} 个路径将不可见（扫描了 {scanned} 个）：",
+      policyImpactNoHidden: "没有路径会被隐藏。",
+      policyWarning: "注意：被禁止的命令不会弹出审批，而是直接失败（exit 126）；隐藏路径在 read/write/glob/grep 中都表现为不存在；子工作区只能继承并进一步收窄。",
+      policyConfirm: "确认保存",
+      policyBack: "返回修改",
+      policySaved: "工作区策略已保存",
+      policyInherited: "当前有效规则（含父级继承）：禁止 {deny} 条、隐藏 {hide} 条、允许 {allow} 条。",
+      policyBusy: "保存中…"
     };
     function fmt(template, values) {
       return template.replace(/\{(\w+)\}/g, (match, key) => values[key] === void 0 ? match : String(values[key]));
@@ -377,7 +397,7 @@ window.__ModuleLoader__.load({
     function namesOf(views) {
       return Object.fromEntries(views.map((view) => [view.id, view.title]));
     }
-    function WorkspaceActions({ label, open, onOpenChange, onSub, onPerms, onRename, onDelete }) {
+    function WorkspaceActions({ label, open, onOpenChange, onSub, onPerms, onPolicy, onRename, onDelete }) {
       return /* @__PURE__ */ jsx(
         Menu,
         {
@@ -388,6 +408,7 @@ window.__ModuleLoader__.load({
           items: [
             { id: "sub", label: TEXT.menuSub, icon: /* @__PURE__ */ jsx(IconProjectAddOutline16, { size: 16 }) },
             { id: "perms", label: "\u6743\u9650\u4E0E\u6302\u8F7D" },
+            { id: "policy", label: TEXT.menuPolicy },
             { id: "rename", label: TEXT.menuRename, icon: /* @__PURE__ */ jsx(IconEditOutline16, {}) },
             { id: "delete", label: TEXT.menuDelete, icon: /* @__PURE__ */ jsx(IconTrashOutline16, {}), danger: true }
           ],
@@ -395,6 +416,7 @@ window.__ModuleLoader__.load({
             onOpenChange(false);
             if (id === "sub") onSub();
             else if (id === "perms") onPerms();
+            else if (id === "policy") onPolicy();
             else if (id === "rename") onRename();
             else if (id === "delete") onDelete();
           },
@@ -532,6 +554,14 @@ window.__ModuleLoader__.load({
       const [permDiff, setPermDiff] = useState(null);
       const [permAccess, setPermAccess] = useState("write");
       const [permTemporary, setPermTemporary] = useState([]);
+      const [policyTarget, setPolicyTarget] = useState(null);
+      const [policyDeny, setPolicyDeny] = useState("");
+      const [policyAllow, setPolicyAllow] = useState("");
+      const [policyHide, setPolicyHide] = useState("");
+      const [policyEffective, setPolicyEffective] = useState(null);
+      const [policyBusy, setPolicyBusy] = useState(false);
+      const [policyError, setPolicyError] = useState(null);
+      const [policyPreview, setPolicyPreview] = useState(null);
       const [renameTarget, setRenameTarget] = useState(null);
       const [renameDraft, setRenameDraft] = useState("");
       const [renaming, setRenaming] = useState(false);
@@ -576,6 +606,23 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         return () => { cancelled = true; };
       }, [permTarget]);
+      useEffect(() => {
+        if (policyTarget === null) return void 0;
+        let cancelled = false;
+        setPolicyPreview(null);
+        setPolicyError(null);
+        fetch('/dsh-workspace-vfs/state').then((response) => response.json()).then((body) => {
+          if (cancelled || body === null || body.ok !== true || !Array.isArray(body.workspaces)) return;
+          const row = body.workspaces.find((view) => view.id === policyTarget.workspaceId);
+          if (row === void 0) return;
+          const own = row.policy ?? {};
+          setPolicyDeny(Array.isArray(own.denyCommands) ? own.denyCommands.join("\n") : "");
+          setPolicyAllow(Array.isArray(own.allowCommands) ? own.allowCommands.join("\n") : "");
+          setPolicyHide(Array.isArray(own.hidePaths) ? own.hidePaths.join("\n") : "");
+          setPolicyEffective(row.effectivePolicy ?? null);
+        }).catch(() => {});
+        return () => { cancelled = true; };
+      }, [policyTarget]);
       const current = currentSessionId(sessionList);
       const needle = query.trim();
       const forest = useMemo(() => buildForest(items), [items]);
@@ -772,6 +819,15 @@ window.__ModuleLoader__.load({
                             setPermTarget(view);
                             setPermError(null);
                             setPermDiff(null);
+                          },
+                          onPolicy: () => {
+                            setPolicyTarget(view);
+                            setPolicyError(null);
+                            setPolicyPreview(null);
+                            setPolicyDeny("");
+                            setPolicyAllow("");
+                            setPolicyHide("");
+                            setPolicyEffective(null);
                           },
                           onRename: () => {
                             setRenameError(null);
@@ -1046,6 +1102,30 @@ window.__ModuleLoader__.load({
         if (body === null || body.ok !== true) throw new Error(body !== null && typeof body.error === 'string' ? body.error : 'request failed');
         return body;
       });
+      const splitRules = (text) => String(text).split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      const policyDraft = () => ({ denyCommands: splitRules(policyDeny), allowCommands: splitRules(policyAllow), hidePaths: splitRules(policyHide) });
+      const previewPolicy = () => {
+        if (policyTarget === null || policyBusy) return;
+        setPolicyBusy(true);
+        setPolicyError(null);
+        postJson('/dsh-workspace-vfs/policy/preview', { workspaceId: policyTarget.workspaceId, policy: policyDraft() })
+          .then((body) => { setPolicyPreview(body); })
+          .catch((reason) => { setPolicyError(reasonText(reason)); })
+          .finally(() => { setPolicyBusy(false); });
+      };
+      const savePolicy = () => {
+        if (policyTarget === null || policyPreview === null || policyBusy) return;
+        setPolicyBusy(true);
+        setPolicyError(null);
+        postJson('/dsh-workspace-vfs/policy', { workspaceId: policyTarget.workspaceId, policy: policyPreview.policy })
+          .then(() => {
+            setNotice(TEXT.policySaved);
+            setPolicyPreview(null);
+            setPolicyTarget(null);
+          })
+          .catch((reason) => { setPolicyError(reasonText(reason)); })
+          .finally(() => { setPolicyBusy(false); });
+      };
       const savePerms = () => {
         if (permTarget === null || permBusy) return;
         setPermBusy(true);
@@ -1374,6 +1454,7 @@ window.__ModuleLoader__.load({
             ] }),
             children: /* @__PURE__ */ jsxs("div", { className: css.dialogBody, children: [
               /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.subHint }),
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: "策略默认继承父工作区（只能收窄），创建后可在工作区菜单的「策略」里调整。" }),
               /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.subPickHint }),
               /* @__PURE__ */ jsx("p", { className: css.dialogPath, children: subTarget === null ? "" : subTarget.path + "/" }),
               /* @__PURE__ */ jsx(
@@ -1481,6 +1562,98 @@ window.__ModuleLoader__.load({
               /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: permDiff === null ? "" : "\u865A\u62DF\u5C42\u6539\u52A8\uFF1A\u65B0\u589E " + String(permDiff.added.length) + " \u00B7 \u4FEE\u6539 " + String(permDiff.modified.length) + " \u00B7 \u5220\u9664 " + String(permDiff.deleted.length) }),
               permDiff === null ? null : /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 2, fontSize: 12, maxHeight: 120, overflowY: "auto" }, children: [...permDiff.added.map((path) => /* @__PURE__ */ jsx("span", { children: "+ " + path }, "a" + path)), ...permDiff.modified.map((path) => /* @__PURE__ */ jsx("span", { children: "~ " + path }, "m" + path)), ...permDiff.deleted.map((path) => /* @__PURE__ */ jsx("span", { children: "- " + path }, "d" + path))] }),
               permError === null ? null : /* @__PURE__ */ jsx("div", { className: css.dialogError, role: "alert", children: permError })
+            ] })
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          Modal,
+          {
+            open: policyTarget !== null && policyPreview === null,
+            onClose: () => {
+              if (!policyBusy) setPolicyTarget(null);
+            },
+            closeLabel: TEXT.close,
+            title: TEXT.policyTitle,
+            footer: /* @__PURE__ */ jsxs(Fragment, { children: [
+              /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: policyBusy, onClick: () => {
+                setPolicyTarget(null);
+              }, children: TEXT.cancel }),
+              /* @__PURE__ */ jsx(Button, { variant: "primary", disabled: policyBusy, onClick: previewPolicy, children: policyBusy ? TEXT.policyBusy : TEXT.policySave })
+            ] }),
+            children: /* @__PURE__ */ jsxs("div", { className: css.dialogBody, children: [
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.policyCeiling }),
+              policyEffective === null ? null : /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: fmt(TEXT.policyInherited, {
+                deny: (policyEffective.denyCommands ?? []).length,
+                hide: (policyEffective.hidePaths ?? []).length,
+                allow: (policyEffective.allowCommands ?? []).length
+              }) }),
+              /* @__PURE__ */ jsxs("label", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }, children: [
+                /* @__PURE__ */ jsx("span", { children: TEXT.policyDenyLabel }),
+                /* @__PURE__ */ jsx("textarea", {
+                  className: css.dialogInput,
+                  style: { minHeight: 64, resize: "vertical", fontFamily: "inherit" },
+                  value: policyDeny,
+                  disabled: policyBusy,
+                  onChange: (event) => { setPolicyDeny(event.target.value); setPolicyError(null); }
+                })
+              ] }),
+              /* @__PURE__ */ jsxs("label", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }, children: [
+                /* @__PURE__ */ jsx("span", { children: TEXT.policyAllowLabel }),
+                /* @__PURE__ */ jsx("textarea", {
+                  className: css.dialogInput,
+                  style: { minHeight: 48, resize: "vertical", fontFamily: "inherit" },
+                  value: policyAllow,
+                  disabled: policyBusy,
+                  onChange: (event) => { setPolicyAllow(event.target.value); setPolicyError(null); }
+                })
+              ] }),
+              /* @__PURE__ */ jsxs("label", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }, children: [
+                /* @__PURE__ */ jsx("span", { children: TEXT.policyHideLabel }),
+                /* @__PURE__ */ jsx("textarea", {
+                  className: css.dialogInput,
+                  style: { minHeight: 48, resize: "vertical", fontFamily: "inherit" },
+                  value: policyHide,
+                  disabled: policyBusy,
+                  onChange: (event) => { setPolicyHide(event.target.value); setPolicyError(null); }
+                })
+              ] }),
+              policyError === null ? null : /* @__PURE__ */ jsx("div", { className: css.dialogError, role: "alert", children: policyError })
+            ] })
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          Modal,
+          {
+            open: policyPreview !== null,
+            onClose: () => {
+              if (!policyBusy) setPolicyPreview(null);
+            },
+            closeLabel: TEXT.close,
+            title: TEXT.policyPreviewTitle,
+            footer: /* @__PURE__ */ jsxs(Fragment, { children: [
+              /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: policyBusy, onClick: () => {
+                setPolicyPreview(null);
+              }, children: TEXT.policyBack }),
+              /* @__PURE__ */ jsx(Button, { variant: "primary", disabled: policyBusy, onClick: savePolicy, children: policyBusy ? TEXT.policyBusy : TEXT.policyConfirm })
+            ] }),
+            children: policyPreview === null ? null : /* @__PURE__ */ jsxs("div", { className: css.dialogBody, children: [
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: TEXT.policyPreviewIntro }),
+              /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 2, fontSize: 12 }, children: [
+                policyPreview.policy.denyCommands.length === 0 ? null : /* @__PURE__ */ jsx("span", { children: "禁止：" + policyPreview.policy.denyCommands.join("、") }),
+                policyPreview.policy.allowCommands.length === 0 ? null : /* @__PURE__ */ jsx("span", { children: "只允许：" + policyPreview.policy.allowCommands.join("、") }),
+                policyPreview.policy.hidePaths.length === 0 ? null : /* @__PURE__ */ jsx("span", { children: "隐藏：" + policyPreview.policy.hidePaths.join("、") }),
+                policyPreview.policy.denyCommands.length === 0 && policyPreview.policy.allowCommands.length === 0 && policyPreview.policy.hidePaths.length === 0 ? /* @__PURE__ */ jsx("span", { children: TEXT.policyPreviewNone }) : null
+              ] }),
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: policyPreview.commands.blocked.length === 0
+                ? fmt(TEXT.policyImpactNoCommands, { total: policyPreview.commands.total })
+                : fmt(TEXT.policyImpactCommands, { total: policyPreview.commands.total, blocked: policyPreview.commands.blocked.length }) }),
+              /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 2, fontSize: 12, maxHeight: 120, overflowY: "auto" }, children: policyPreview.commands.blocked.slice(0, 8).map((hit) => /* @__PURE__ */ jsx("span", { children: "× " + hit.command + (hit.rule !== null ? "（规则 " + hit.rule + "）" : "（不在允许列表）") }, "b" + hit.command)) }),
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: policyPreview.hidden.matched.length === 0
+                ? TEXT.policyImpactNoHidden
+                : fmt(TEXT.policyImpactHidden, { count: policyPreview.hidden.matched.length, scanned: policyPreview.hidden.scanned }) }),
+              /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 2, fontSize: 12, maxHeight: 120, overflowY: "auto" }, children: policyPreview.hidden.matched.slice(0, 10).map((path) => /* @__PURE__ */ jsx("span", { children: "− " + path }, "h" + path)) }),
+              /* @__PURE__ */ jsx("p", { className: css.dialogError, role: "alert", children: TEXT.policyWarning }),
+              policyError === null ? null : /* @__PURE__ */ jsx("div", { className: css.dialogError, role: "alert", children: policyError })
             ] })
           }
         ),

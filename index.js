@@ -16,6 +16,7 @@ import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rank
 import { applyParentDefault, canRead, grantRead, normalizeGrants, peersOf, revokeRead } from './lib/grants.js'
 import { joinVPath, normalizeVPath } from './lib/paths.js'
 import { Overlay } from './lib/overlay.js'
+import { effectivePolicy, isHidden, normalizePolicy } from './lib/policy.js'
 import { Runner } from './lib/runner.js'
 import { Store } from './lib/store.js'
 import { HostWorld, World } from './lib/vfs.js'
@@ -408,7 +409,8 @@ export class WorkspaceVfs {
   /**
    * Register a workspace this plugin owns: create the anchor, store the record.
    * @param {{anchor: string, title?: string, parentId?: string,
-   *          mounts?: any[], grants?: {canRead?: string[], readableBy?: string[]}}} spec inputs.
+   *          mounts?: any[], grants?: {canRead?: string[], readableBy?: string[]},
+   *          policy?: any}} spec inputs.
    * @returns {Promise<string>} the new workspace id.
    */
   async register(spec) {
@@ -424,6 +426,7 @@ export class WorkspaceVfs {
         title: spec.title ?? anchor,
         mounts: Array.isArray(spec.mounts) ? spec.mounts : [],
         grants: normalizeGrants(spec.grants, id),
+        policy: normalizePolicy(spec.policy),
         overlay: { epoch: 1, createdAt: nowIso() },
         host: false,
       }
@@ -447,6 +450,60 @@ export class WorkspaceVfs {
     })
     this.invalidate(wsId)
     await this.audit.log({ kind: 'mounts-updated', wsId, count: Array.isArray(mounts) ? mounts.length : 0 })
+  }
+
+  /**
+   * One workspace's own policy, without inheritance.
+   * @param {string} wsId workspace id.
+   * @returns {{denyCommands: string[], allowCommands: string[], hidePaths: string[]}} the policy.
+   */
+  policyOf(wsId) {
+    const entry = this.store.get(wsId)
+    return normalizePolicy(entry === undefined ? undefined : entry.policy)
+  }
+
+  /**
+   * The effective policy: every ancestor folded in, so a child can only add
+   * restrictions (`deny`/`hide` union, `allow` intersection).
+   * @param {string} wsId workspace id.
+   * @returns {{denyCommands: string[], allowCommands: string[], hidePaths: string[]}} the effective policy.
+   */
+  effectivePolicyOf(wsId) {
+    return effectivePolicy(this.store.db.workspaces, wsId)
+  }
+
+  /**
+   * Whether a virtual path currently reads as absent in this workspace.
+   * @param {string} wsId workspace id.
+   * @param {string} vpath virtual path.
+   * @returns {boolean} true when a hide rule matches.
+   */
+  hidesPath(wsId, vpath) {
+    return isHidden(this.effectivePolicyOf(wsId), vpath)
+  }
+
+  /**
+   * Replace one workspace's own policy. The effective result can only narrow:
+   * ancestor rules are folded in at read time and cannot be removed here.
+   * @param {string} wsId workspace id.
+   * @param {any} policy the policy document.
+   * @returns {Promise<{denyCommands: string[], allowCommands: string[], hidePaths: string[]}>} the stored policy.
+   */
+  async setPolicy(wsId, policy) {
+    if (this.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+    const normalized = normalizePolicy(policy)
+    await this.store.mutate(db => {
+      const entry = db.workspaces[wsId]
+      if (entry !== undefined) entry.policy = normalized
+    })
+    await this.audit.log({
+      kind: 'policy-set',
+      wsId,
+      denyCommands: normalized.denyCommands,
+      allowCommands: normalized.allowCommands,
+      hidePaths: normalized.hidePaths,
+    })
+    return normalized
   }
 
   /**

@@ -32,6 +32,7 @@
 | `lib/overlay.js`| 写层：文件 + 墓碑 + 指纹 |`Overlay` |
 | `lib/store.js`| workspaces.json 原子读写 |`Store` `normalizeTable` |
 | `lib/tool-schema.js`| 工具注册前的 `parameters` 形状断言（object root） |`assertObjectParameters` |
+| `lib/policy.js`| 工作区策略：命令前缀/通配匹配、隐藏路径 glob、祖先折叠（只能收窄）、影响预览 |`commandVerdict` `isHidden` `effectivePolicy` `commandImpact` |
 | `lib/shell.js`| 虚拟 shell：引号/变量/管道/重定向/内建命令，未知命令交给 runner |`VirtualShell` |
 | `lib/runner.js`| 受控子进程（白名单、超时、回收、env allowlist） |`Runner` `scrubbedEnv` |
 | `plugin/shell.js`| **替换`ctx.shell`**：bash/pwsh 命令进工作区；PTC 的 subprocess 不动（§14.2） |`WorkspaceShell` |
@@ -62,6 +63,7 @@
 | `mounts[]`|`{id,name,hostPath,mode:'read'\|'overlay'}` |
 | `grants`|`{canRead:[], readableBy:[]}`，两个拼写同一张有向图 |
 | `access`|`'read' \| 'write'`，访问链的**基础档**；缺省 = write |
+| `policy`| `{denyCommands, allowCommands, hidePaths}`：工作区**自己的**规则；有效策略在读取时把祖先规则折叠进来（deny/hide 并集、allow 交集） |
 | `overlay.epoch` | overlay 代数（提交/丢弃后重置） |
 | `installedAt` | 表级：插件首次安装时刻，用于判定"legacy 工作区" |
 
@@ -90,7 +92,7 @@ frame 形状：`{to, from, by, sessionId, reason, createdAt, approved}`
 `workspace-adopted`（含 `host`/`physical`）、`workspace-created`、`workspace-pruned`、
 `grants-set`、`grants-pruned`、`grant`、`mounts-updated`、`access-set`、
 `access-temporary`、`access-popped`、`access-expired`、`session-cross-read`、
-`commit`、`discard`、`route-rejected`
+`policy-set`、`policy-denied`、`commit`、`discard`、`route-rejected`
 
 ---
 
@@ -297,18 +299,19 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
-| `test/run.mjs` | 31 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
+| `test/run.mjs` | 32 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
 | `test/runner.mjs` | 9 | 受控 runner（回收、超时、env allowlist、stdin、审计） |
-| `test/smoke.mjs` | 25 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器**（内建、runner、env、句柄、pwsh 限制） |
+| `test/smoke.mjs` | 28 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** |
+| `test/policy.mjs` | 11 | 命令前缀/通配匹配、allow 交集、隐藏路径 glob 与祖先、继承折叠、影响预览 |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **140** | 无框架，纯 `node:assert` |
+| 合计 | **154** | 无框架，纯 `node:assert` |
 
 策略：
-1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；
+1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
 2. **需要 ctx 的走 smoke**：真 `WorkspaceVfs`+ 真`WorkspaceFileSystem`；
 3. **工具要测 execute() 而不是只测注册**——今天的 `session_trace` 崩溃就是只测了注册没测执行；
 4. **bundle 里的纯函数抠出来测**（正则按签名匹配，签名变了测试会红，不会静默跳过）；
@@ -370,6 +373,25 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   `tools.restrict({ deny: ['pwsh'] })` 按 agent 隐藏它——与 glob/grep 的 per-agent 注册同一套思路。
 - **`cd` 之后再跑外部命令**：runner 用 `VirtualShell` 返回的当前 `cwd` 物化 scratch，而不是请求
   最初的 workdir；否则 `cd sub; node x` 会跑错目录（真机验证时踩到过）。
+
+### 14.4 工作区策略（P0-3）
+
+策略是"人能决定权限"的**表达层**：它只能收窄 DSH preset 的上限，不能放宽；子工作区只能比父级更窄。
+
+- **数据**：`workspaces.json` 每个工作区一个 `policy`：`denyCommands` / `allowCommands` /
+  `hidePaths`；有效策略在读取时沿锚点祖先链折叠（`lib/policy.js` 的 `effectivePolicy`），
+  所以**存下来的是"自己的规则"，不可能通过保存去删掉父级规则**。
+- **命令匹配**：前缀 + `*` 通配（`git push*`、`rm*`），大小写不敏感，空格折叠；命中 deny 或
+  不在非空 allow 列表里 → 直接 `exit 126`，**不弹审批**，审计 `policy-denied`。
+  拦截点在 `ctx.shell.execute`，也就是所有 bash/pwsh 命令进世界之前。
+- **路径隐藏**：glob（`**` 跨目录、`*` 单段、`?` 单字符；不含 `/` 的模式匹配任意深度的 basename）。
+  隐藏 **= 不存在**：`fs.resolve` 抛 `FS_NOT_FOUND`，`listDir` 过滤；并且沿祖先逐级检查，
+  直接寻址被隐藏目录的子路径也绕不过去。
+- **UI**：工作区行菜单的「策略」→ 独立 Modal；保存前弹**二次确认**，用审计里最近的
+  `runner-run` 记录算出"多少条会被拦下"、用世界路径采样算出"哪些路径会不可见"，并明确写出
+  拒绝方式/继承规则。路由：`POST /policy`、`POST /policy/preview`（都不执行命令，预览是只读的）。
+- **边界**：策略只作用于 `ctx.fs` 与 `ctx.shell` 两个缝；`run_code`（`ctx.subprocess`）不在其中，
+  与 P0-1/P0-2 的边界一致。
 
 ---
 

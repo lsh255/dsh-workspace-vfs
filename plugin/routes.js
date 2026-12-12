@@ -6,9 +6,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { normalizeGrants } from '../lib/grants.js'
+import { joinVPath } from '../lib/paths.js'
+import { commandImpact, emptyPolicy, isHidden, mergeEffective, normalizePolicy, policyChain } from '../lib/policy.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 
 const PREFIX = '/dsh-workspace-vfs'
@@ -77,6 +79,66 @@ function normalizeMounts(raw) {
     })
   }
   return out
+}
+
+/**
+ * The last JSONL records of the audit log, bounded.
+ * @param {string} file audit log path.
+ * @param {number} [limit] maximum records.
+ * @returns {Promise<any[]>} parsed records (malformed lines skipped).
+ */
+async function recentAudit(file, limit = 500) {
+  let text
+  try { text = await readFile(file, 'utf8') } catch { return [] }
+  const lines = text.trim() === '' ? [] : text.trim().split('\n')
+  const records = []
+  for (const line of lines.slice(-limit)) {
+    try { records.push(JSON.parse(line)) } catch { /* partial line at a crash boundary */ }
+  }
+  return records
+}
+
+/**
+ * Sample one workspace's virtual paths for the hide-impact preview. Bounded,
+ * depth-first, and tolerant of a world that refuses a directory.
+ * @param {any} svc the workspace service.
+ * @param {string} wsId the workspace.
+ * @param {number} [cap] maximum paths.
+ * @returns {Promise<string[]>} virtual paths.
+ */
+async function samplePaths(svc, wsId, cap = 300) {
+  const world = await svc.worldFor(wsId)
+  const paths = []
+  const walk = async (dir) => {
+    if (paths.length >= cap) return
+    let entries
+    try { entries = await world.list(dir) } catch { return }
+    for (const entry of entries) {
+      const child = joinVPath(dir, entry.name)
+      paths.push(child)
+      if (entry.type === 'dir') await walk(child)
+      if (paths.length >= cap) return
+    }
+  }
+  await walk('/')
+  return paths
+}
+
+/**
+ * Fold the ancestors of one workspace around a candidate policy, without the
+ * workspace's current own policy (the candidate replaces it).
+ * @param {Record<string, any>} table the workspace table.
+ * @param {string} wsId the workspace.
+ * @param {any} candidate the candidate own policy.
+ * @returns {any} the effective policy the save would produce.
+ */
+function previewEffective(table, wsId, candidate) {
+  let result = emptyPolicy()
+  for (const id of policyChain(table, wsId).slice(0, -1)) {
+    const entry = table[id]
+    result = mergeEffective(result, normalizePolicy(entry === undefined ? undefined : entry.policy))
+  }
+  return mergeEffective(result, candidate)
 }
 
 /**
@@ -195,6 +257,8 @@ export function apply(ctx) {
           access: svc.baseAccessOf(entry.id),
           effectiveAccess: svc.accessOf(entry.id),
           temporary: svc.accessFramesOf(entry.id),
+          policy: svc.policyOf(entry.id),
+          effectivePolicy: svc.effectivePolicyOf(entry.id),
           parentId: tree.find(row => row.id === entry.id)?.parentId ?? null,
           depth: tree.find(row => row.id === entry.id)?.depth ?? 0,
         }))
@@ -287,6 +351,33 @@ export function apply(ctx) {
         if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
         await svc.setMounts(wsId, normalizeMounts(body.mounts))
         sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'POST' && action === '/policy') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        const stored = await svc.setPolicy(wsId, body.policy)
+        sendJson(res, 200, { ok: true, policy: stored, effectivePolicy: svc.effectivePolicyOf(wsId) })
+        return
+      }
+      if (req.method === 'POST' && action === '/policy/preview') {
+        const body = await readJson(req)
+        const wsId = String(body.workspaceId ?? '')
+        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
+        const candidate = normalizePolicy(body.policy)
+        const effective = previewEffective(svc.store.db.workspaces, wsId, candidate)
+        const records = (await recentAudit(svc.audit.file)).filter(record => record !== null && typeof record === 'object' && record.kind === 'runner-run')
+        const commands = commandImpact(records, effective)
+        const paths = await samplePaths(svc, wsId)
+        const hidden = paths.filter(path => isHidden(effective, path)).slice(0, 50)
+        sendJson(res, 200, {
+          ok: true,
+          policy: candidate,
+          effectivePolicy: effective,
+          commands: { total: commands.total, blocked: commands.blocked, rules: commands.rules },
+          hidden: { matched: hidden, scanned: paths.length },
+        })
         return
       }
       if (req.method === 'POST' && action === '/commit') {

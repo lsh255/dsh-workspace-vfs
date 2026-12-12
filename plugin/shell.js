@@ -23,6 +23,7 @@
  */
 
 import { VirtualShell } from '../lib/shell.js'
+import { commandVerdict } from '../lib/policy.js'
 import { RunnerError } from '../lib/runner.js'
 
 const DEFAULT_TIMEOUT = 120000
@@ -148,40 +149,54 @@ export class WorkspaceShell {
       stderr = 'bash: no workspace owns the working directory: ' + String(spec.workdir) + '\n'
       exitCode = 2
     } else {
-      const world = await svc.worldFor(owner.wsId)
-      const shell = new VirtualShell(world, { runnerBinaries: svc.runner.binaries })
-      const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env })
-      stdout += result.stdout
-      stderr += result.stderr
-      exitCode = result.exitCode
-      if (result.unknown !== undefined && result.unknown !== null) {
-        // `onExpiry: 'none'` arms no timer: the caller bounds its own wait.
-        const timeoutMs = spec.onExpiry === 'none' ? 0 : spec.timeoutMs
+      const policy = svc.effectivePolicyOf(owner.wsId)
+      const verdict = commandVerdict(policy, spec.command)
+      if (verdict.denied) {
+        // A policy denial is final: it never becomes an approval prompt, and
+        // the agent cannot widen its own workspace.
+        stderr = 'bash: command denied by workspace policy'
+          + (verdict.rule !== null ? ' (' + verdict.rule + ')' : '')
+          + ': ' + spec.command + '\n'
+        exitCode = 126
         try {
-          const outcome = await svc.runner.run({
-            world,
-            wsId: owner.wsId,
-            argv: result.unknown,
-            // The line may have `cd`-ed before this stage; run there, not at
-            // the request's original working directory.
-            cwd: typeof result.cwd === 'string' && result.cwd !== '' ? result.cwd : owner.vpath,
-            signal: spec.signal,
-            timeoutMs,
-            extraEnv: env,
-            stdin: spec.stdin,
-          })
-          stdout += outcome.stdout
-          stderr += outcome.stderr
-          exitCode = outcome.exitCode
-          timedOut = outcome.timedOut === true
-          unconfined = outcome.unconfined === true
-        } catch (error) {
-          if (error instanceof RunnerError && error.code === 'ENOTALLOWED') {
-            stderr += result.unknown[0] + ': command not found\n'
-            exitCode = 127
-          } else {
-            stderr += String(error && error.message ? error.message : error) + '\n'
-            exitCode = 1
+          await svc.audit.log({ kind: 'policy-denied', wsId: owner.wsId, command: spec.command, reason: verdict.reason, rule: verdict.rule })
+        } catch { /* auditing is best effort */ }
+      } else {
+        const world = await svc.worldFor(owner.wsId)
+        const shell = new VirtualShell(world, { runnerBinaries: svc.runner.binaries })
+        const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env })
+        stdout += result.stdout
+        stderr += result.stderr
+        exitCode = result.exitCode
+        if (result.unknown !== undefined && result.unknown !== null) {
+          // `onExpiry: 'none'` arms no timer: the caller bounds its own wait.
+          const timeoutMs = spec.onExpiry === 'none' ? 0 : spec.timeoutMs
+          try {
+            const outcome = await svc.runner.run({
+              world,
+              wsId: owner.wsId,
+              argv: result.unknown,
+              // The line may have `cd`-ed before this stage; run there, not at
+              // the request's original working directory.
+              cwd: typeof result.cwd === 'string' && result.cwd !== '' ? result.cwd : owner.vpath,
+              signal: spec.signal,
+              timeoutMs,
+              extraEnv: env,
+              stdin: spec.stdin,
+            })
+            stdout += outcome.stdout
+            stderr += outcome.stderr
+            exitCode = outcome.exitCode
+            timedOut = outcome.timedOut === true
+            unconfined = outcome.unconfined === true
+          } catch (error) {
+            if (error instanceof RunnerError && error.code === 'ENOTALLOWED') {
+              stderr += result.unknown[0] + ': command not found\n'
+              exitCode = 127
+            } else {
+              stderr += String(error && error.message ? error.message : error) + '\n'
+              exitCode = 1
+            }
           }
         }
       }

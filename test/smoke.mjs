@@ -242,6 +242,42 @@ await test('raising above the base needs approval', async () => {
   assert.equal(svc.accessOf('w-child'), 'write')
 })
 
+console.log('workspace policy')
+
+await test('a hidden path reads as absent and disappears from listings', async () => {
+  const target = await provider.resolve('secret.md', { cwd: childAnchor })
+  await provider.writeText(target, 'top secret')
+  await svc.setPolicy('w-child', { hidePaths: ['/secret*'] })
+  let caught
+  try { await provider.resolve('secret.md', { cwd: childAnchor }) } catch (error) { caught = error }
+  assert.ok(caught, 'a hidden path must fail to resolve')
+  assert.equal(caught.code, 'FS_NOT_FOUND')
+  const root = await provider.resolve('.', { cwd: childAnchor })
+  const names = (await provider.listDir(root)).map(entry => entry.name)
+  assert.ok(!names.includes('secret.md'), 'a hidden name must not be listed')
+  assert.ok(names.includes('notes.md'))
+  await svc.setPolicy('w-child', {})
+})
+
+await test('a child workspace inherits the parent policy and cannot widen it', async () => {
+  await svc.setPolicy('w-parent', { denyCommands: ['rm*'] })
+  assert.deepEqual(svc.effectivePolicyOf('w-child').denyCommands, ['rm*'])
+  assert.deepEqual(svc.effectivePolicyOf('w-parent').denyCommands, ['rm*'])
+  await svc.setPolicy('w-parent', {})
+  assert.deepEqual(svc.effectivePolicyOf('w-child').denyCommands, [])
+})
+
+await test('a denied command fails before running and is audited', async () => {
+  await svc.setPolicy('w-child', { denyCommands: ['cat*'] })
+  const shell = new WorkspaceShell(ctx)
+  const execution = await shell.execute(shell.resolve({ command: 'cat notes.md', workdir: childAnchor }))
+  const result = await execution.result()
+  assert.equal(result.exitCode, 126)
+  assert.match(result.stderr.text, /denied by workspace policy/)
+  assert.equal(result.stdout.text, '')
+  await svc.setPolicy('w-child', {})
+})
+
 console.log('shell executor')
 
 await test('a builtin runs against the workspace world', async () => {

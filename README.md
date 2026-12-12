@@ -20,6 +20,7 @@ document, not a directory the agent can walk freely.
 | `bash`（Windows 上也是它跑命令） | ✅ 隔离（尚无 OS 沙箱） | 走 `ctx.shell` → 工作区 world：内建命令 + 受控 runner（scratch、env allowlist、只回写 overlay）；沙箱落地前审计标 `unconfined` |
 | `pwsh` | ⚠️ 不再提供 | 工作区 shell 是 POSIX 命令语言，`tool-pwsh` 由托管块停用（见「Honest limits」） |
 | `run_code` | ❌ 宿主 | PTC 走 `ctx.subprocess`，刻意不接管，审计标 `unconfined` |
+| 命令与路径策略（工作区） | ✅ 强制 | 工作区策略：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob）；只能收窄 DSH 上限，子工作区继承且只能更窄 |
 
 ### `glob` / `grep` 为什么能隔离
 
@@ -38,6 +39,16 @@ agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同�
 - `path: '..'` 之类的越界会夹到世界根，不会跑到锚点外面。
 
 `bash`/`pwsh` 已走工作区执行器（无 OS 沙箱时审计标 `unconfined`）；`run_code`（PTC）仍是宿主，见「Honest limits」。
+
+### 工作区策略（命令与路径）
+
+每个工作区可以带一份**只能收窄**的策略：
+
+- **禁止的命令**：按命令行前缀/通配匹配（`git push*`、`rm*`），命中即拒绝（exit 126），**不会弹审批**；
+- **只允许的命令**：可选；留空表示上限内全部允许，非空时不在列表里的命令一律拒绝；
+- **隐藏的路径**：glob（`/secrets/**`、`*.env`）；隐藏即**不存在**——read/write/glob/grep 都看不到，连 `stat` 都失败。
+
+子工作区的有效策略 = 父级规则的并集 + 允许列表的交集，因此**子工作区只能更窄**。保存前界面会弹二次确认，列出"最近运行里有多少条会被拦下、哪些路径会不可见"；策略只作用于文件与 shell 两个缝，`run_code` 不在其中。
 
 ## What it does
 
@@ -355,14 +366,15 @@ every host-side module.
 
 ## Tests
 
-140 assertions, no framework:
+154 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,
                         # managed block (shell takeover rows)
 node test/shell.mjs     # the virtual shell's command language
 node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist
-node test/smoke.mjs     # service + ctx.fs and ctx.shell integration, access enforcement
+node test/smoke.mjs     # service + ctx.fs/ctx.shell integration, policy, access
+node test/policy.mjs    # policy matching, hidden paths, inheritance, impact
 node test/session.mjs   # session-access policy, plugin shape, and every
                         # tool's execute() against the real result shapes
 node test/search.mjs    # glob/grep: per-agent scope registration and execute()

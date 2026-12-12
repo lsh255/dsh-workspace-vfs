@@ -182,6 +182,11 @@ export class WorkspaceFileSystem {
    * @returns {any} the target.
    */
   targetOf(wsId, vpath, world, extra = {}) {
+    if (wsId !== 'host' && this.hidden(wsId, vpath)) {
+      // A hidden path is absent, not denied: the caller must not be able to
+      // tell a policy-protected file from a nonexistent one.
+      throw new WorkspaceFsError('FS_NOT_FOUND', 'no such file: ' + vpath)
+    }
     const hostPath = world.hostMode === true ? world.hostPath(vpath) : undefined
     const anchor = typeof world.anchor === 'string' ? world.anchor : (world.entry !== undefined && typeof world.entry.anchor === 'string' ? world.entry.anchor : undefined)
     return {
@@ -327,12 +332,27 @@ export class WorkspaceFileSystem {
     let entries
     try { entries = await target.world.list(target.vpath) } catch (error) { throw toFsError(error, target.vpath) }
     entries.sort((a, b) => a.name.localeCompare(b.name))
-    return entries.map(entry => ({
-      name: entry.name,
-      type: entry.type === 'dir' ? 'directory' : entry.type === 'file' ? 'file' : 'other',
-      target: { targetKey: target.wsId + ':' + joinVPath(target.vpath, entry.name), displayPath: joinVPath(target.vpath, entry.name), wsId: target.wsId, vpath: joinVPath(target.vpath, entry.name), world: target.world },
-      size: entry.type === 'file' ? entry.size : undefined,
-    }))
+    return entries
+      .filter(entry => target.wsId === 'host' || !this.hidden(target.wsId, joinVPath(target.vpath, entry.name)))
+      .map(entry => ({
+        name: entry.name,
+        type: entry.type === 'dir' ? 'directory' : entry.type === 'file' ? 'file' : 'other',
+        target: { targetKey: target.wsId + ':' + joinVPath(target.vpath, entry.name), displayPath: joinVPath(target.vpath, entry.name), wsId: target.wsId, vpath: joinVPath(target.vpath, entry.name), world: target.world },
+        size: entry.type === 'file' ? entry.size : undefined,
+      }))
+  }
+
+  /**
+   * Whether a workspace policy hides a virtual path. Host passthrough targets
+   * are outside the policy: they are not a workspace's virtual world.
+   * @param {string} wsId workspace id.
+   * @param {string} vpath virtual path.
+   * @returns {boolean} true when the path reads as absent.
+   */
+  hidden(wsId, vpath) {
+    const svc = typeof this.ctx?.get === 'function' ? this.ctx.get('workspaceVfs') : undefined
+    if (svc === undefined || svc === null || typeof svc.hidesPath !== 'function') return false
+    return svc.hidesPath(wsId, vpath)
   }
 
   /**

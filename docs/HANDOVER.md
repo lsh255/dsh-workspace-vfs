@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（下方 §1.2） |
-| 测试 | `node test/run.mjs` … 8 个文件，共 **140** 条断言 |
+| 测试 | `node test/run.mjs` … 9 个文件，共 **154** 条断言 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
 
@@ -135,6 +135,12 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 **下一步：真机重启验证**（退出 DSH → `INSTALL.cmd` 写入新托管块 → 启动），
 验证 `bash` 在子工作区只看到本世界、env 里没有宿主密钥、`run_code` 仍可用。
 
+**工作区策略 P0-3（2026-12-13）**：`lib/policy.js`（前缀/通配命令规则、隐藏路径 glob、祖先折叠）、
+`index.js` 的 `policyOf/effectivePolicyOf/setPolicy`、`plugin/fs.js` 的隐藏=不存在、
+`plugin/shell.js` 的 `exit 126` 拒绝；独立「策略」Modal + 保存前二次确认（`/policy/preview`
+用最近 `runner-run` 审计和世界路径采样说明影响）；创建子工作区只显示继承提示。
+测试 154 条（policy 11，smoke 28）。**需要重启 DSH 生效（宿主代码）；client.js 改动需刷新页面。**
+
 
 **侧边栏会话标题（sidebar-ui 分支）**：标题可选取（覆盖行级 user-select、拒绝从标题起拖拽、
 有选区时行点击不打开会话），会话菜单新增**复制标题**；配套 `session_search` 现在也匹配
@@ -195,7 +201,7 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → 要**重启 DSH**；只有 `client.js` → **F5 刷新**。
    一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，140 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，154 条，改完必须全绿；
    新增工具务必测 `execute()` 本身（我们曾因只测注册漏掉一个必崩的 bug），
    **参数 schema 由 `test/schema.mjs` 兜住**（裸属性表会让每个回合 400）。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root

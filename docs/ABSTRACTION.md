@@ -95,10 +95,13 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | 跨工作区读授权（grants） | ✅ | 保留 |
 | 工作区访问链（access） | ✅ base 天花板 + 临时降权 | 保留，作为策略的一个维度 |
 | 升权审批 | ✅ `ctx.approval` | 保留 |
-| 命令策略（allow/ask/deny） | ❌ | P0-3：工作区基线（收窄语义） |
-| 路径 hide/show | ❌ | P0-3：隐藏即"不存在"，不是"拒绝" |
+| 命令策略（前缀/通配 deny/allow） | ✅ P0-3（2026-12-13） | 保留；审批语义仍由 DSH preset 决定，工作区策略只会拒绝 |
+| 路径 hide（glob，隐藏即"不存在"） | ✅ P0-3（2026-12-13） | 保留 |
 | 会话级收窄 | ❌ | P1（先工作区基线） |
 | 决策账本 | ❌ | P1（借 Mirage：无 approval 时 pending + answer） |
+
+工作区策略的 UI 是**独立**的：工作区行菜单 →「策略」Modal（新建子工作区时只显示继承提示）；
+保存前弹**二次确认**，用审计里的最近运行和世界路径采样说明"什么会受限"。
 
 ---
 
@@ -159,7 +162,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | --- | --- | --- | --- |
 | **P0-1 ✅** | **shell 接线**（2026-12-12 完成）：`workspace-vfs-shell` 进托管块；停用 stock `bash-sandbox`/`pwsh-sandbox`/`tool-pwsh`，Windows 上打开 `tool-bash`；bash 走工作区执行器 | `plugin/shell.js`、`lib/runner.js`、`tools/patch-block.mjs` | `test/smoke.mjs` 的 shell executor 用例；重建托管块后 `bash` 在子工作区只看到本世界；PTC 保持宿主 |
 | **P0-2 ✅** | **env 策略**（2026-12-12 完成）：runner 从黑名单改为 **allowlist**（`KEEP_ENV` + 部署 `envAllow` + 每次请求 `extraEnv`）；宿主其余变量默认不继承 | `lib/runner.js`、`plugin/shell.js`、`index.js` | `test/runner.mjs`：名字不含 KEY/TOKEN 的宿主变量也不继承；显式注入可见 |
-| **P0-3** | **工作区策略基线**：命令 `deny/allow` 子集、路径 `hide`（隐藏即不存在）、挂载 mode 收窄；与 DSH preset 取交集 | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js` | 策略只能收窄：给 `deny: [rm]` 后 `rm` 在该工作区被拒；`hide` 路径 `stat` 返回不存在；DSH preset 拒绝时工作区策略不能放行 |
+| **P0-3 ✅** | **工作区策略基线**（2026-12-13 完成）：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob，隐藏即不存在）、子工作区继承只能收窄；独立「策略」UI + 保存前二次确认（影响预览） | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js`、`plugin/routes.js`、`client.js` | `test/policy.mjs` 11 条 + smoke 拦截/隐藏/继承；给 `deny: ['rm*']` 后 `rm` 被拒（exit 126）；`hide` 路径 `stat` 返回不存在；子策略不能删父规则 |
 | **P0-4** | **passthrough 显式化**：`host:true` → `kind: 'passthrough'`；UI 标注；行为与虚拟工作区在同一张表里可区分 | `index.js`、`client.js`、`routes.js` | `/state` 明确标 kind；UI 有标识；旧数据迁移兼容 |
 | **P0-5** | **文档与审计**：README 写明 PTC/unconfined 缺口；审计字段补齐（unconfined、policy deny、hide 命中） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；审计可按工作区查询 |
 
