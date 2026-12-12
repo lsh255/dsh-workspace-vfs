@@ -358,7 +358,41 @@ await test('a quoted session title finds a session no message mentions', async (
   assert.match(value, /Session search results \(1\):/)
   assert.match(value, /Title match \(no message hit\)/)
   assert.match(value, /Session s2 — 检查并写入 test\.txt 文件/)
+  assert.match(value, /Workspace: D:\\work\\proj\\vfs-demo/)
   assert.doesNotMatch(value, /s9/, 'a session outside the readable workspaces must not appear')
+})
+
+await test('the path filter separates two sessions that share a title', async () => {
+  // Two workspaces may both hold a session called "同名标题" (a re-import, a
+  // copied title). The path is the only unambiguous workspace address.
+  const records = new Map([
+    ['s2', record('s2', PARENT)],
+    ['s3', record('s3', CHILD)],
+  ])
+  const sessionQuery = queryOf({
+    records,
+    titles: { s2: '同名标题', s3: '同名标题' },
+    async searchSessions() { return { items: [] } },
+  })
+  const options = { cwd: PARENT, sessionId: 'p1', sessionQuery }
+  const parentOnly = await runTool('session_search', { query: '同名标题', path: PARENT }, options)
+  assert.match(parentOnly.value, /Session s2/)
+  assert.doesNotMatch(parentOnly.value, /Session s3/)
+  assert.match(parentOnly.value, /Workspace: D:\\work\\proj\b/)
+  const childOnly = await runTool('session_search', { query: '同名标题', path: CHILD }, options)
+  assert.match(childOnly.value, /Session s3/)
+  assert.doesNotMatch(childOnly.value, /Session s2/)
+})
+
+await test('an unknown path is refused instead of searched broadly', async () => {
+  let caught
+  try {
+    await runTool('session_search', { query: '同名标题', path: 'D:\\nowhere' }, { sessionQuery: queryOf() })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught, 'an unknown workspace path must throw')
+  assert.match(caught.message, /no workspace contains/)
 })
 
 await test('session_event_search formats event hits under the target title', async () => {

@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（下方 §1.2） |
-| 测试 | `node test/run.mjs` … 8 个文件，共 **128** 条断言 |
+| 测试 | `node test/run.mjs` … 8 个文件，共 **130** 条断言 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
 
@@ -125,13 +125,19 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 有选区时行点击不打开会话），会话菜单新增**复制标题**；配套 `session_search` 现在也匹配
 会话标题（`listSessions` + `readTitleSnapshots`，一批有上限），命中给 `Title match` + session id。
 标题选取是 client.js 改动，**F5** 生效；标题匹配是宿主工具改动，**下次重启 DSH** 才生效。
-测试 `test/session.mjs` 27 条（新增 1 条标题匹配）。
+测试 `test/session.mjs` 29 条（新增 1 条标题匹配）。
 
 
 **glob/grep 接管**（原 P0）：`plugin/tools-search.js` 现在监听 `agent/created`，
 用 `agent.ctx.tools.register` 把虚拟实现注册进 agent scope，遮住 preset 的
 ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITFALLS §14，
 测试 `test/search.mjs`（10 条）。
+
+**同名标题消歧（2026-12-12）**：用户发现 DSH_workspace 与 websession 各有一条《基模变强后剩余价值》。
+修法：`session_search` 的每条命中都带 `Workspace:`（会话 cwd 锚点）与 `Created:`；
+新增 `path` 参数把搜索**归一到一个工作区**（未知/不可读直接报错，不放宽成全局）；
+侧栏菜单加 **复制会话引用**（标题 · 工作区名 · 锚点路径）。教训见 PITFALLS §17：
+**标题不是主键，工作区 + 时间才是**。
 
 **工具 schema 修正**（事故善后）：8 个工具（glob/grep + 5 个会话 + workspace_access）
 的 `parameters` 全部从裸属性表改成 JSON Schema object root，`lib/tool-schema.js`
@@ -174,7 +180,7 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → 要**重启 DSH**；只有 `client.js` → **F5 刷新**。
    一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，128 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client}.mjs`，130 条，改完必须全绿；
    新增工具务必测 `execute()` 本身（我们曾因只测注册漏掉一个必崩的 bug），
    **参数 schema 由 `test/schema.mjs` 兜住**（裸属性表会让每个回合 400）。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root
@@ -186,3 +192,4 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 8. **自检入口**：`~/.dsh/storages/dsh-workspace-vfs/audit.log`（谁读了谁、谁切了权限）、
    `~/.dsh/storages/workspace.json`（宿主注册表）、
    `%APPDATA%\@deepseek-ai\dsh-desktop\plugin-operations\operations.jsonl`（谁动过 profile）。
+
