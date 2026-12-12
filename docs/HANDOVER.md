@@ -102,7 +102,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 | 虚拟搜索 | `node test/search.mjs` | 10 条：相对路径、不穿透锚点、`..` 不越界、include/非法正则/重名 |
 | 工具 schema 形状 | `node test/schema.mjs` | 12 条：8 个工具全是 object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | **2026-12-12 事故** | 重启后任意一轮报 `Invalid schema for function 'glob'`（裸参数表 + `pattern` 撞关键字） | **已定位并修**：PITFALLS §15；用户当时重装 DSH + 去掉托管块才恢复 |
-| **真机 glob/grep 接管** | **待重新接线后验证** | 重启后 `Tool.listTools` 里 `glob`/`grep` 的描述应变成虚拟实现的文案，且任意一轮对话正常 |
+| **真机 glob/grep 接管** | 重启后实测（2026-12-12，托管块已恢复） | 本轮对话正常；`glob` 返回**排序的相对路径**、`grep` 返回 `file:line: text`（都是本插件格式）；在 vfs-demo 里 glob/grep 看不到父区物理文件，`path:'..'` 夹回世界根，绝对父路径报 `cross-workspace read: / is not readable` |
 
 **只跑过单测、没做端到端**：runner 的沙箱逃逸面、POSIX 平台、commit 冲突策略、多级访问链。
 
@@ -121,10 +121,12 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 的 `parameters` 全部从裸属性表改成 JSON Schema object root，`lib/tool-schema.js`
 注册前断言，`test/schema.mjs` 守着（12 条）。见 PITFALLS §15。
 
-**下一步（只有一步）**：重新接线。当前 profile 里托管块是 **absent**（事故时被移除），
-插件包仍在 profile 的 `link:` 依赖里。做法：**退出 DSH → 跑 `INSTALL.cmd`（或
-`node tools/install.mjs`）→ 启动**，然后验证 `Tool.listTools` 的 `glob`/`grep`
-描述与一轮普通对话。**不要**在 DSH 运行时改 patch（PITFALLS §13）。
+**接线已恢复**（2026-12-12 晚）：`INSTALL.cmd` 重新写入托管块，`status` 报 PRESENT，
+`/dsh-workspace-vfs/state` 正常；重启后一轮普通对话不再报 schema 错误。
+
+**下一步**：直接进下面的 P0（访问链三级 / 链历史 / prune trash / 写前对账）。
+注意 DSH 已重装到 `C:\Users\Administrator\AppData\Local\Programs\DeepSeek Harness`，
+本仓库与 profile 的路径没变；读宿主源码仍可从该安装目录的 `app.asar` 取。
 
 ### P0 —— 下一个洞
 
