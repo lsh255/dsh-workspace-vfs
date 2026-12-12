@@ -42,6 +42,8 @@ export const REQUIRED_FILES = [
   'lib/vfs.js',
   'lib/shell.js',
   'lib/runner.js',
+  'lib/policy.js',
+  'lib/tool-schema.js',
   'plugin/fs.js',
   'plugin/shell.js',
   'plugin/spill.js',
