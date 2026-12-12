@@ -119,6 +119,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes, -shell
 | 真机 passthrough/审计（P0-4/P0-5） | 重启后实测 | `kind` 正确；`policy-hidden` 带规则/来源 |
 | 真机 env allowlist（P0-2） | 子进程打印 env | 只有 allowlist + `DSH_*` + libuv 必需变量 |
 | 真机沙箱（P1-1） | vfs-demo 往 Desktop 写 | **EPERM**；区内写回 overlay；`enforcement:"partial"` |
+| 真机会话收窄/账本（P1-3） | 重启后实测（2026-12-13） | `workspace_policy` 加 `deny node*` → `node` 被拒 exit 126；`workspace_ledger` 显示 `#d1 denied command-denied`；`revert` 后 node 恢复；`GET /ledger` 返回同一记录 |
 | `run_code`（PTC） | 本会话没有该工具，未实测 | 未接管 subprocess，按设计仍是宿主通道 |
 
 **只跑过单测、没做端到端**：沙箱逃逸面、POSIX 平台、commit 冲突策略、多级访问链。
