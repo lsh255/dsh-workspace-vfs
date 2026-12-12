@@ -1,197 +1,237 @@
-# 工作区即 VM：架构探索与差距分析
+# 工作区即 VM：从 18 轮讨论到本插件的差距与路线
 
 > 状态：**规划稿**（不含实现）。
-> 分支：`arch/workspace-as-vm`，基于 `sidebar-ui`（先合 PR #1，再把这个文档 rebase 到 `main` 单独提 PR）。
-> 讨论来源：会话《基模变强后剩余价值》（`DSH_workspace` 工作区，5 轮）——本文第 1 节把它和本插件的架构拉到一张桌上。
+> 分支：`arch/workspace-as-vm`，已 rebase 到 `main`（PR #1 已合并）。
+> 讨论来源：会话《基模变强后剩余价值 · DSH_workspace》（`session-pyq32l9yobe0`，**18 轮**，跨 DSH_workspace / websession 两处副本）。本文第 1 节按轮次还原它的推导过程。
 
 ---
 
-## 0. 一句话结论
+## 0. 结论摘要
 
-把工作区当 VM 是**对的参照系，但只对了一半**：
+18 轮讨论最后收敛出的不是"工作区=文件夹"，而是一套**五层结构**：
 
-- **做对的**：存储层（overlay 镜像 + 挂载 + 提交/放弃）、访问控制（读矩阵 + 访问链）、审计。
-- **缺的**：执行、网络、身份/凭证、配额、快照/回滚、生命周期、镜像导出。没有这些，"工作区=VM"只是"工作区=一块带权限的盘"。
-- **多做的**：几块"OS 已经免费提供、我们重造反而更薄"的东西——虚拟 shell、`host:true` 双语义、收养启发式、peer 路径世界。它们不产生强制力，只产生理解成本。
+```
+宿主层（硬监控 / 审计账本）
+ └─ 工作区 = VM（硬边界）
+     ├─ Watchdog（独立 UID，kubelet 式：进程/资源/锚点事务守卫）
+     ├─ 记忆结构 = 语义状态锚点（写保护；只能"提案→归约→提交"）
+     ├─ Session = 动态用户组（权限聚合 + 资源核算）
+     │    └─ Agent = UID（行动主体，独立 capabilities）
+     │         └─ 子代理 = 进程/线程（继承父 UID，cap 子集，归责父级）
+     └─ Session track = append-only 原始证据流
+Super-Agent 层：Router（调度入口，不是超级用户）+ Mandate（人签发的授权）+ Dream Memory（整理）+ 小型 LLM（环境适配学习）
+```
 
-判断标准只有一条：**这条能力能不能被强制（enforce）**。能，就落在 OS 边界上；不能，就诚实标成 advisory，不要假装。
+对照本插件：
+
+- **做对的**：存储层（overlay 镜像）、挂载、审计——相当于 VM 的"虚拟磁盘 + 共享目录"。
+- **缺的（硬骨头）**：执行/网络**硬边界**、**身份骨架**（组/UID/交集）、**语义状态锚点**、**Watchdog**、**宿主层监控与配额**、**Mandate**、**验证与学习闭环**。
+- **多做的**：用一整套**应用层文件权限**（grants / peers / access chain / host:true 收养）去替代身份系统——方向对、层面错；外加死代码（虚拟 shell）和与"VM"最冲突的 `host:true` 双语义。
+
+一句话：**我们造了"一块带权限的盘"，没造"一台机器"**；而这 18 轮里，机器的价值在身份、锚点、运维、验证——不在盘。
 
 ---
 
-## 1. 讨论回溯：《基模变强后剩余价值》五轮
+## 1. 讨论的三个阶段（按轮次）
 
-| 轮 | 用户问题 | 结论要点 |
+### 阶段 A：harness 变薄后剩什么（T1–T5）
+
+| 轮 | 问题 | 结论 |
 | --- | --- | --- |
-| 1 | 基模越强、harness 越薄，还剩什么 | 长时程的**外部状态锚点**、**独立于生成者的验证权**、垂直场景的**真实反馈资产**、自主性越高越必需的**治理骨骼**；工程哲学是 *Build to Remove* |
-| 2 | RSI 的验证怎么做 | 独立留出集、不可变验证内核 + 统计门控、提交门控 fail-closed、沙箱隔离、对"隐性破坏"的独立审计；验证目前只在机器可检查切片里闭环 |
-| 3 | 状态锚点 / 场景资产 vs EvoSkills / 治理骨骼 | 状态锚点 = 钉住事实（不是记忆）；场景资产 ≠ skills（验证器替代不了真实反馈）；治理骨骼 = 身份/权限/审计/成本归因 |
-| 4 | 一等 IAM 主体是什么 | 独立标识、权限取**交集**、会话级短时效凭证、审计绑定"谁代表谁在哪个任务里" |
-| 5 | Mirage 是否把 Agent 当一等 IAM | Mirage 是**运行时能力沙箱**做得扎实、**身份治理**偏弱：会话窗口内的能力边界，不是持久身份档案 |
+| 1 | 基模越强、harness 越薄，还剩什么 | 外部状态锚点、独立验证权、场景反馈资产、治理骨骼；工程哲学 *Build to Remove* |
+| 2 | RSI 的验证怎么做 | 留出集、不可变验证内核 + 统计门控、提交门控、沙箱、隐性破坏审计；只在"机器可检查切片"闭环 |
+| 3 | 状态锚点 / 场景资产 vs EvoSkills / 治理骨骼 | 锚点=钉住事实；技能≠场景资产；治理骨骼=身份/权限/审计/成本 |
+| 4 | 一等 IAM 主体 | 独立标识、权限**交集**、会话级短时凭证、审计绑定"谁代表谁在哪" |
+| 5 | Mirage 是否一等 IAM | 运行时能力沙箱强、身份治理弱（会话窗口内的边界，不是持久身份档案） |
 
-### 映射到"工作区即 VM"
+### 阶段 B：把概念钉成可施工的定义（T6–T10）
 
-| 会话概念 | 工作区里的对应物 | 我们现状 |
+| 轮 | 问题 | 结论 |
 | --- | --- | --- |
-| 状态锚点 | overlay + 提交点 + 锚点 | ◐ 只有**单向 commit**，没有可回溯快照；"任务推进到哪"只能靠 diff 看 |
-| 独立验证权 | commit 前的冲突校验、完整性检查 | ❌ commit 直接覆盖锚点；锚点被外部改过也不拦（ARCHITECTURE §14.2） |
-| 场景反馈资产 | audit.log、diff、评审 | ◐ 原料有，产品化没有（无查询/聚合） |
-| 治理骨骼 | 配额、身份、审计、策略执行点 | ❌ 最缺：无配额、无 per-workspace 身份、审计只有 JSONL |
-| 一等 IAM | per-workspace 身份与凭证 | ❌ 所有子进程用宿主身份与环境变量 |
-| Build to Remove | 该删的复杂度 | 见第 4 节（虚拟 shell、overlay mount、host:true…） |
+| 6 | 状态锚点能等同 session track 吗 | 不能：track 是记录层，锚点是跨 session、可验证、可恢复的语义事实层 |
+| 7 | 锚点=语义级/跨 session/模型不可改/身份约束/环境记忆？ | 基本准确；"记忆"改为**可核查的外部事实**；正式定义见下 |
+| 8 | 有一等 IAM 的治理框架吗 | NIST 原则、Entra Agent ID、SPIFFE、Airlock、APS、AgentMesh、AGNTCY；缺"身份生命周期行政层" |
+| 9 | 能否借 Linux 身份体系 | 能：UID/capabilities/namespaces/eBPF LSM/cgroups/进程身份；缺委托语义、跨主机解析、行政层 |
+| 10 | A2A 怎么处理身份 | 只标准化"通信+标准认证"，授权与委托留白；扩展层（cA2A/APS）在补 |
 
-**一句话**：这个插件目前把"状态锚点"做了 6 成、"治理骨骼"做了 2 成、"独立验证"做了 1 成——而后者正是会话结论里"基模吃不掉"的部分。
+T7 给出的锚点定义（后文反复引用）：
 
----
+> **语义级的、跨 session 的、写保护且可验证的、受身份约束与审计的、携带环境状态与证据的外部事实层。**
 
-## 2. VM 参照模型：十一个面
+### 阶段 C：具体架构推导（T11–T18）
 
-| # | 面 | VM 里是什么 | 我们的对应物 | 状态 |
-| --- | --- | --- | --- | --- |
-| 1 | 计算隔离 | vCPU/内存/进程隔离 | 无：bash/pwsh/run_code/runner 全是宿主进程 | ❌ |
-| 2 | 存储/镜像 | qcow2 / 虚拟磁盘 | overlay（写层 + 墓碑 + 基准指纹） | ✅ |
-| 3 | 快照/回滚 | snapshot / checkpoint | 只有 `commit` / `discard`，无历史 | ◐ |
-| 4 | 共享/挂载 | virtio-fs / 共享目录 | `mounts[]`（read / overlay） | ✅ |
-| 5 | 网络 | 虚拟网卡 + 安全组 | 无 | ❌ |
-| 6 | 设备/控制台 | 串口、VNC、virtio | 无（终端是宿主 shell） | ❌ |
-| 7 | 身份/凭证 | VM 身份、guest agent 凭据 | 宿主身份 + 宿主环境变量 | ❌ |
-| 8 | 资源配额 | vCPU/内存/磁盘限额 | 无；overlay 无上限 | ❌ |
-| 9 | 生命周期 | 创建/启动/暂停/休眠/销毁 | 惰性收养 + 删除时对账 prune | ◐ |
-| 10 | 观测/审计 | hypervisor 审计、指标 | audit.log（JSONL）、`/state`、`/diff` | ◐ |
-| 11 | 镜像/迁移 | 模板、clone、导出/导入 | 无 | ❌ |
+| 轮 | 问题 | 结论 |
+| --- | --- | --- |
+| 11 | 工作区=VM、session=用户组、agent=用户、子代理不算用户？ | 能逐项落到 Linux 原语；三处微调：**动态组**、子代理**可剥离 cap**、组权限与 UID 权限取**交集**而非并集 |
+| 12 | 工作区用 VM 还是 Docker | 不可信代码 → **microVM**（Firecracker ~150ms）；VM 的独立内核让身份映射与锚点有可信底座 |
+| 13 | VM 集群里 A 能访问 B 吗 | 能，但要显式开通道（NFS/SSHFS/SSH/Ansible）；**隔离是默认，访问是例外** |
+| 14 | Sub-agent 作为集群运维 | Router/Worker 分层 + 运维 sub-agent 的 reconcile；**运维者只调窄接口，不给全权** |
+| 15 | Super-agent 作为集群运维 | Router=调度器**不是超级用户**；Mandate（人签发）；保留**不经过 Router 的独立审计回路** |
+| 16 | 每 VM 放 watchdog + 记忆结构，session track 作原始日志 | 三层职责成立；锚点只能"提案→归约→提交"；监控分两层（VM 内语义 / 宿主硬信号） |
+| 17 | watchdog 作为 root | 收敛为 **capability 子集**的运维管理员；**锚点写保护必须在 VM 外或密码学层面**；谁监控监控者 |
+| 18 | watchdog 作为 kube-proxy + dream memory + 小 LLM 学习 | kube-proxy 类比需修正为 **kubelet + sidecar**；Dream 只能**提案**；小 LLM 学习必须**留出验证**，改进走"环境适配/技能先验"而非改大模型权重 |
 
 ---
 
-## 3. 缺少什么（按"不做会怎样"排序）
+## 2. 目标架构（会话最终形态）
 
-**G1 执行不隔离（最痛）**
-一句 `pwsh -c "Get-Content D:\别的工作区\secret"` 就能绕过整张读矩阵。它不是在实现上漏了，而是在**架构上否定了"工作区=VM"**：VM 的边界在 hypervisor，我们的边界只在 `ctx.fs`。
-→ 需要"工作区执行器"：cwd 绑定 + 环境清洗 + OS 沙箱（Windows ACL / Job object；Linux namespace）；做不到就显式标 `unconfined: true`，别让人误以为有边界。
+### 2.1 分层与职责
 
-**G2 无配额/计量**
-overlay 无限增长、子进程无限并发、没有"这个工作区占了多少"的答案。VM 没有配额是不可接受的；我们的工作区目前更接近"无限盘"。
+| 层 | 主体 | 职责 | 强制点 |
+| --- | --- | --- | --- |
+| 宿主层 | 集群控制面 / 审计账本 | VM 存活、cgroup 计量、跨 VM 异常；**不读** Guest 语义 | hypervisor / Job object / cgroup |
+| 工作区（VM） | 硬边界 | 独立内核或等价强隔离；namespace/容器/ACL 边界 | 内核 |
+| Watchdog | 独立身份（非 Agent UID） | 进程存活、卡死、资源回收、锚点**事务守卫**、触发恢复；规则引擎，不用 LLM | 独立 UID / 服务账户 + capability 子集 |
+| 记忆结构 | 状态锚点 | 语义事实 + 证据 + 恢复点；写保护 | 锚点服务/宿主侧写入验证 |
+| Session | 动态组 | 权限聚合、资源核算（cgroup 按组记账） | 组权限 ∩ 策略 |
+| Agent | UID/SID | 行动主体、独立 capabilities、独立审计 | 内核 UID 语义 |
+| 子代理 | 进程/线程 | 继承父身份，cap 子集（`capset` + `no_new_privs`），归责父级 | 内核 |
+| Session track | append-only | 原始证据流（可重放归约） | `chattr +a` / 只允许 `O_APPEND` |
+| Super-Agent | Router / Mandate / Dream / 学习节点 | 调度、授权、整理、学习 | 窄接口 + 提案制 + 留出验证 |
 
-**G3 无快照/恢复**
-只有单向 commit。agent 改坏锚点只能靠 git/手工回滚；没有"提交点列表 + 恢复到某一版"。这是**状态锚点**缺的另一半。
+### 2.2 两条不变量
 
-**G4 无身份/凭证隔离**
-子进程继承宿主 env（API key、云凭据）；审计里"谁代表谁"只有会话 id，没有 per-workspace 主体。
-
-**G5 无网络策略**
-工作区里的 `curl` / `web_fetch` 没有边界；VM 类比下这相当于"没有安全组"。
-
-**G6 无镜像/导出/导入**
-不能 clone 一个工作区、不能搬走、不能做模板；新建工作区只有空 overlay。
-
-**G7 无生命周期状态**
-没有 paused/suspended/archived 的显式状态；空闲不回收，prune 只删表行（孤儿 overlay 留在盘上）。
-
-**G8 崩溃一致性与完整性**
-多文件 commit 非事务；锚点被外部改过后直接覆盖；没有 integrity check。
-
-**G9 观测面薄**
-审计能写不能查（无查询、无聚合、无 UI）；配额/成本不可见。
-
-**G10 时间/设备（次要）**
-共享宿主时钟；无控制台设备。短期可以不做，但要承认。
+1. **权限 = 交集**：`Agent capabilities ∩ Session 组权限 ∩ 工作区策略 ∩ Mandate 范围`。
+2. **验证权不留在生成者手里**：锚点由 Watchdog 提案、宿主/锚点服务验证落盘；Dream 的结果也只能提案。
 
 ---
 
-## 4. 多做了什么（VM 视角下的过度设计）
+## 3. 本插件现在是什么（逐层对照）
 
-**O1 虚拟路径世界过厚**
-mounts、peers、`/tmp`、tombstones、base fingerprint 全都实现了，但真正强制的只有工具层。复杂度与"安全承诺"不匹配。
-
-**O2 `host:true` 双语义**
-同一张表里存在"有虚拟世界"和"没有世界"两类工作区；收养靠 `createdAt > installedAt` + 目录里有没有东西，这套启发式出过两次事故（PITFALLS §8、§10）。VM 类比下，这等价于"这台机器有时候没有磁盘"。
-
-**O3 peer + 有向 read 矩阵**
-非传递、两个拼写归一，语义清晰但使用成本高；用户心智更接近"给这台机器访问权"，而不是逐边授权。
-
-**O4 访问链栈 + 审批 + 回合过期**
-`base 是天花板`是对的；但 LIFO 栈 + 逐级 + 临时帧对多数场景过重——VM 里这就是一个写保护开关加时间窗口。
-
-**O5 overlay mount（影子 + 墓碑）**
-websession 只读挂载用的是 `read` mount；`overlay` mount 复杂、使用少，是"为对称而对称"。
-
-**O6 虚拟 shell（`plugin/shell.js`）**
-保留但未启用——死代码，还占着文档和认知。
-
-**O7 runner 白名单**
-没有隔离的白名单是半成品控制，容易给人"已经安全"的错觉。
-
-**O8 会话权限完全复用文件矩阵**
-把"控制台访问"和"磁盘访问"绑死。VM 里 console 与 disk 是两类权限；我们目前无法表达"能看会话但不能读文件"。
-
-**O9 缺稳定引用标识**
-刚补的"标题匹配 + 工作区标题"本质是在没有稳定引用的情况下打补丁；VM 里 id 与 label 是分离的。
-
-**O10 隐藏标记文件承载世界语义**
-世界是否是虚拟的，取决于目录里有没有 `.dsh-workspace-vfs`；复制/迁移一个工作区会改变它的类型。
+| 目标层 | 插件现状（代码位置） | 差距 |
+| --- | --- | --- |
+| VM 硬边界 | overlay + 路径投影（`lib/vfs.js`、`plugin/fs.js`）；bash/pwsh/run_code 是宿主 | ❌ 只有文件工具在边界内；无进程/网络/内核边界 |
+| 动态组 | 无。Session 是对话，不是权限聚合单元（`lib/session-access.js` 只做读权限） | ❌ 无组、无 cgroup 记账 |
+| Agent UID | 无。所有 Agent 共用宿主身份与环境变量 | ❌ 无独立身份/能力集 |
+| 子代理进程 | 有子代理（DSH），但无 UID/cap 语义；审计归到父会话 | ◐ 概念对，缺内核语义 |
+| 权限交集 | `lib/grants.js`（有向读矩阵）+ `lib/access.js`（read/write 链） | ◐ 是应用层文件 ACL，不是身份交集 |
+| 状态锚点 | overlay（写层）+ `commit`/`discard` + 会话日志 | ◐ 有原料；**无语义锚点、无提案管线、无写保护** |
+| Session track | DSH 会话事件日志（append-only 存储） | ◐ 接近；无写保护强制、无"从 track 重放归约"工具 |
+| Watchdog | 无。只有 access 帧回合过期、`/state` 收养/对账 | ❌ |
+| 宿主层监控 | 无 cgroup/Job 计量 | ❌ |
+| Router / 运维层 | DSH `subagent` / `workflow`（一次性），无持久 Router | ◐ |
+| Mandate | 无。只有 approval（且只用于升权） | ❌ |
+| Dream Memory | 无 | ❌ |
+| 学习节点 | 无 | ❌ |
+| 跨 VM 通道 | `mounts`（read/overlay）+ `peers`（只读视图） | ◐ 只有文件层，无网络/远程执行通道 |
 
 ---
 
-## 5. 设计原则（收敛）
+## 4. 缺少什么（按"不做就名不副实"排序）
 
-1. **可强制才叫边界**：隔离必须落在 OS 边界（进程/ACL/namespace/网络代理），否则在 README 里标 advisory。
-2. **状态外置、可验证、可恢复**：commit 前有清单与校验，commit 后有快照可回滚，锚点外部修改可检测。
-3. **一个执行点**：`ctx.fs` 是唯一文件入口；shell/runner 必须走"工作区执行器"，不能各自为政。
-4. **身份与配额是治理骨骼**：per-workspace 身份、配额、计量、审计查询，优先于更多 world 花活。
-5. **Build to Remove**：删掉不产生强制力的复杂层；每加一层先问"删掉它，谁会真的变差"。
+### G1 执行/网络硬边界（最痛）
+一句 `pwsh -c "Get-Content D:\别的工作区\secret"` 绕过整张矩阵。不是实现漏了，是**边界位置错了**：VM 的边界在 hypervisor/内核，我们的边界只在 `ctx.fs`。
+→ 统一"工作区执行器"：cwd 绑定 + env 清洗 + OS 隔离（Windows：Job object + restricted token + ACL；Linux：namespace + cgroup）；做不到时显式 `unconfined: true`，别假装有边界。
+
+### G2 身份骨架
+没有 Session 组、没有 Agent UID、没有能力集与交集计算。现有 grants/access 是**文件级**的替代品，回答不了"这个 Agent 代表谁、能做什么"。
+→ 身份骨架 v1：组（会话）、进程身份（Agent）、子代理继承 + cap 子集、交集计算器。
+
+### G3 语义状态锚点
+只有单向 `commit`。没有"任务到哪、哪些事实已确认、证据是什么、从哪恢复"的语义层；也没有提案→归约→提交的写入管线与写保护。
+→ 锚点 v1：复用会话日志当 track，加语义锚点文件 + 提案队列 + 归约/提交 + ACL 写保护 + 回滚。
+
+### G4 Watchdog
+没有进程/锚点/配额的本地监督者。access 过期、收养对账、prune 都是被动的。
+→ 规则引擎（非 LLM）：进程存活、锚点事务完整性、孤儿 overlay、access 过期、配额超限。
+
+### G5 宿主层监控与配额
+无 Job/cgroup 计量：不知道一个工作区用了多少 CPU/内存/磁盘，也无法限制。
+→ 用量计量 + 上限 + `/state` 暴露 + UI。
+
+### G6 Mandate
+approval 只回答"这次升权行不行"；目标架构需要**人签发的任务授权**（范围/时限/可逆），Router 只分派 Mandate，不能自签。
+→ Mandate 对象 + 交集计算 + 审计绑定。
+
+### G7 验证与学习闭环
+没有留出验证、没有 Dream 整理、没有从锚点提取环境规则的学习节点。会话结论明确：改进信号不能由被改进者裁决。
+→ Dream（提案制）+ 学习节点（留出工作区验证后才启用规则）。
+
+### G8 跨 VM 通道
+`mounts` 只是文件层；没有"显式开洞"的网络/远程执行通道（NFS/SSH 类比），也没有通道级审计。
 
 ---
 
-## 6. 路线图（P0/P1/P2）
+## 5. 多做了什么（与目标架构对照）
 
-### P0 —— 把"VM"这个词变成真的
+| # | 过度设计 | 为什么是过度 |
+| --- | --- | --- |
+| O1 | 用 grants/peers/access chain 承担身份与授权 | 目标里权限来自 UID∩组∩策略∩Mandate；文件 ACL 只是其中一层的近似，却成了整个系统的"权限感" |
+| O2 | `host:true` 双语义 + 收养启发式 | 与"工作区=VM"最冲突：有些工作区根本没有"机器"；启发式出过两次事故（PITFALLS §8/§10） |
+| O3 | 用目录祖先表达层级 | VM 用 id/label 组织；路径嵌套把"文件夹"和"机器"绑死 |
+| O4 | 访问链 LIFO 栈 + 逐级 + 回合过期 | 目标里是 Mandate + 会话级凭证；栈是简化替代，还引入了 stack 语义负担 |
+| O5 | overlay mount / peers 世界 | 跨 VM 访问在目标里是**显式通道**（NFS/SSH 类比），不是文件系统命名空间；overlay mount 实际几乎没用 |
+| O6 | 虚拟 shell（`plugin/shell.js`） | 保留未启用，死代码 |
+| O7 | runner 白名单无隔离 | 半成品控制，容易给人"已安全"的错觉 |
+| O8 | 会话权限复用文件矩阵 | 目标里 console 与 disk 是两类权限；现在无法表达"能看会话、不能读文件" |
+| O9 | 隐藏标记文件决定世界类型 | 复制/迁移会改变工作区类型（PITFALLS §17 的稳定标识问题同源） |
+
+---
+
+## 6. 设计原则（施工纪律）
+
+1. **可强制才叫边界**：内核/OS 强制（Job/ACL/namespace/cgroup/eBPF/锚点服务），否则在 README 里标 advisory。
+2. **权限是交集，不是叠加**：组不能放大 UID，Mandate 不能放大工作区策略。
+3. **锚点只能"提案→归约→提交"**：写保护在生成者之外；Watchdog 是提案者，宿主/锚点服务是验证者。
+4. **归责链在身份层**：Workspace → Session(组) → Agent(UID) → 子代理(进程)；应用层只做关联，不重造锚点。
+5. **监控与被监控分离**：VM 内 Watchdog（语义/进程）、宿主层（硬信号）、独立审计账本（不经过 Router）。
+6. **Build to Remove**：每加一层先问"删掉它，谁会真的变差"；不产生强制力的层就是待删清单。
+
+---
+
+## 7. 路线图
+
+### P0 —— 先造出"机器"的最小闭环
 
 | 项 | 内容 | 验收 |
 | --- | --- | --- |
-| P0-1 工作区执行器 | bash/pwsh/run_code/runner 统一绑定：workspace cwd、env allowlist、OS 沙箱（Windows ACL/Job object；Linux namespace）；失败时 fail-closed 或显式 `unconfined:true` | 在子工作区里执行绝对路径的宿主命令读不到父区；审计记录 `unconfined` 与实际 sandbox |
-| P0-2 快照与回滚 | commit 生成快照（id/时间/文件清单/hash），支持 restore 与保留 N 个；commit 前校验 base fingerprint，冲突要求显式覆盖 | 能回到上一次提交点；外部改动锚点后 commit 被拦并给出冲突清单 |
-| P0-3 配额与计量 | overlay 字节/文件数上限、子进程并发与 CPU/内存上限；`/state` 暴露用量；超限拒绝并审计 | 超限写入失败且提示明确；面板能看到每个工作区的用量 |
-| P0-4 身份与密钥 | per-workspace env allowlist（默认不继承宿主密钥）、mount 级凭证、审计绑定 workspace 主体 | 子进程默认拿不到宿主 API key；审计能回答"哪个工作区做了这件事" |
+| **P0-1 执行边界** | 统一"工作区执行器"接管 bash/pwsh/run_code/runner：cwd、env allowlist、OS 隔离（Windows Job object + restricted token + ACL；Linux namespace + cgroup）；不可隔离时显式 `unconfined` | 子工作区执行宿主路径读不到父区；审计记录隔离方式与实际 cwd |
+| **P0-2 身份骨架 v1** | Session=动态组（内存+审计层）、Agent=进程身份（SID/Job）、子代理继承 + cap 子集；实现交集计算（工作区策略 ∩ 现有 access/grants ∩ 预留 Mandate） | 能回答"这个动作以谁的身份、在哪个组、受哪条策略约束"；组权限不能放大 Agent 权限 |
+| **P0-3 状态锚点 v1** | 复用会话日志作 track；新增语义锚点（提案队列 → 归约 → 提交）、ACL 写保护、恢复/回滚；commit 前冲突校验 | 能回到上一锚点；Agent 不能直接改锚点；外部改锚点被检测 |
+| **P0-4 Watchdog v1** | 规则引擎（不用 LLM）：进程存活、锚点事务完整性、孤儿 overlay、access 过期、配额超限 | 模拟 Worker 卡死/overlay 残留/锚点损坏，能被发现并按策略处置 |
 
-### P1
-
-| 项 | 内容 |
-| --- | --- |
-| P1-1 镜像导出/导入 | tar（overlay + 元数据 + 可选会话导出），支持 clone |
-| P1-2 网络策略 | `web_fetch` / curl 的域名 allowlist，挂在 workspace 上 |
-| P1-3 生命周期 | paused/archived 显式状态、空闲回收、prune 移到 `trash/`（可恢复） |
-| P1-4 观测 | 审计查询 UI、用量/配额面板 |
-
-### P2
+### P1 —— 治理骨骼
 
 | 项 | 内容 |
 | --- | --- |
-| P2-1 每工作区控制台 | 绑定 world 的终端（依赖 P0-1） |
-| P2-2 崩溃一致性 | commit journal / 原子多文件提交 |
-| P2-3 减法 | 删除虚拟 shell；`host:true` 收敛为显式 `passthrough` 类型并在 UI 标注；评估 overlay mount 是否保留 |
-| P2-4 权限解耦 | 会话（console）权限与文件权限分开表达 |
+| P1-1 宿主层监控 | Job/cgroup 计量、配额、`/state` 用量、UI |
+| P1-2 Mandate | 人签发的任务授权（范围/时限/可逆）；Router 只分派，不能自签；审计绑定"谁代表谁" |
+| P1-3 跨 VM 通道 | 显式 mount/远端执行通道（NFS/SSH 类比）+ 通道级审计；默认不可达 |
+| P1-4 审计查询与归责视图 | workspace→session→agent 的查询/聚合 |
+
+### P2 —— 闭环与减法
+
+| 项 | 内容 |
+| --- | --- |
+| P2-1 Dream Memory | 整理只能提案；`safe_auto` 仅限低风险高置信 |
+| P2-2 学习节点 | 从锚点提取环境规则，留出工作区验证后才启用；不改大模型权重 |
+| P2-3 microVM 路线 | Linux + Firecracker 可行性验证（为不可信代码准备） |
+| P2-4 减法 | 删虚拟 shell；`host:true` 收敛为显式 `passthrough` 类型；评估 grants/peers 迁移到身份策略 |
 
 ---
 
-## 7. 非目标
+## 8. 非目标
 
-- 不做真 hypervisor / 每工作区内核 / GPU / 热迁移。
+- 不做真 hypervisor / 每工作区内核 / GPU / 热迁移（P2 只做 microVM 可行性验证）。
 - 不替换 bash/pwsh（PTC 运行时依赖它们起 worker）。
-- 不追求 OCI/容器生态兼容。
-- 不为"工具层已经能挡住"的东西再造一层（Build to Remove）。
+- 不追求 OCI 兼容。
+- 不在 Windows 上硬造 Linux UID/namespace；用 SID/Job/ACL/受限令牌做等价物，语义差异写清楚。
 
 ---
 
-## 8. 待拍板（需要你定）
+## 9. 待拍板
 
-1. **执行隔离做到哪一档**：A) 直接用 DSH 的 sandbox preset/ACL；B) 自建 Job object/namespace；C) 只标 advisory、不做隔离。
-2. **快照粒度**：整世界快照，还是只做"commit 清单 + 文件级回滚"？
-3. **`host:true` 是否保留**：建议收敛成显式的 `passthrough` 类型（语义统一、UI 标注），要不要做？
-4. **网络策略**是否在范围内，还是先把执行/配额/快照做完？
-5. **优先级**：按 P0-1 → P0-2 → P0-3 → P0-4 的顺序，还是先做快照（成本更低）？
+1. **平台优先级**：先把 Windows（SID/Job/ACL）这条做扎实，还是直接走 Linux+microVM？当前 DSH 运行在 Windows，建议先 Windows 等价物，microVM 作为 P2。
+2. **Watchdog 的形态**：纯规则引擎（建议），还是允许 LLM 参与语义判断？（LLM 会引入"谁监控监控者"的递归。）
+3. **锚点存哪**：VM 内独立服务（方案 C）还是宿主侧服务（方案 A）？前者轻、后者强，建议 v1 做"VM 内独立服务 + 宿主只读镜像"。
+4. **Mandate 是否现在引入**：它会把 approval 从"升权确认"升级成"任务授权"，是 P1 最大的一块，先做 P0 还是并行？
+5. **保留 grants 吗**：迁移期保留（文件级 ACL 仍有价值），长期是否被身份策略取代？
+6. **Dream/学习节点是否在范围内**：会话里它们属于 Super-Agent 层，不属于这个插件；建议只留接口/文档，不在本仓库实现。
 
 ---
 
-## 9. 相关文档
+## 10. 相关文档
 
-- [README](../README.md) 的隔离边界与 *Honest limits*：已经承认的缺口，本文把它们放进 VM 参照系排序。
-- [ARCHITECTURE §14.2](ARCHITECTURE.md)：仍然存在的缺口清单。
+- [README](../README.md) 隔离边界与 *Honest limits*；[ARCHITECTURE §14.2](ARCHITECTURE.md) 已知缺口。
 - [PITFALLS §8/§10/§17](PITFALLS.md)：收养启发式、空目录判定、稳定标识缺失的现场记录。
+- [HANDOVER](HANDOVER.md)：当前环境、分支与验证状态。
