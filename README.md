@@ -351,7 +351,9 @@ every host-side module.
   `workspace-write`** (that is what the plugin is for: the preset is a ceiling,
   and the workspace may narrow it); a **passthrough workspace inherits the
   preset**, so the host's `danger-full-access` choice still runs unconfined
-  there. The audit record carries `sandbox: {mode, denied, enforcement,
+  there. A `sandbox_permissions` escalation therefore cannot widen a virtual
+  workspace: run the command in a passthrough workspace if it truly needs the
+  host. The audit record carries `sandbox: {mode, denied, enforcement,
   runnerFailed}` (the same shape `dsh-tool-bash` validates). Enforcement is
   **partial** (network and other AppContainer ACLs are outside this vocabulary),
   there is **no Job object** (the process tree is killed with `taskkill /T`), and
