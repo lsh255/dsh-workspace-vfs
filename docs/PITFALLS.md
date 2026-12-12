@@ -218,6 +218,7 @@ const host = !isNew || physical
 | 现象 | 原因 | 修法 |
 | --- | --- | --- |
 | 任意一轮都报 `Invalid schema for function` | 某工具 `parameters` 是裸属性表，raw register 不校验 | 改成 JSON Schema object root（§15） |
+| 按标题搜到两条同名会话 | 标题只是显示值，跨工作区可重复 | 结果带 `Workspace:`/`Created:`；用 `path` 归一（§17） |
 | `glob`/`grep` 注册了却没生效 | preset 在会话 scope 注册同名工具，**scoped 遮蔽全局** | 监听 `agent/created`，用 `agent.ctx.tools.register` 进 agent scope（§14） |
 | `Cannot read properties of undefined (reading 'header')`|`traceSession()`的`target`是 SessionRecord，不是 lineage 节点 |`trace.target.header.id`，只有 descendants 才有嵌套 `session` |
 | `ERR_UNSUPPORTED_ESM_URL_SCHEME: protocol 'c:'`| Windows 绝对路径直接当 import specifier | 用`file:///C:/…` |
@@ -348,3 +349,52 @@ parameters: {
 2. 报错只点名一个函数，但坏的是**整个请求**，所以排查时要把"这次新变可见的工具"列出来；
 3. 失败要尽量落在**加载期**（校验 + 测试），不能落到线上；一个第三方插件的 schema
    能让所有会话都起不来。
+
+---
+
+## 16. 可拖拽行里的文字选不中
+
+**现象**：想选/复制侧栏里的会话标题，拖拽时整行变成"拖动排序"，选不中文字（行上还有
+`user-select: none`）。
+
+**原因**：三件事叠在一起——行是 HTML5 拖拽源（`draggable`）、行 CSS 禁用选择、
+标题是行的子元素；即便标题加 `user-select: text`，从标题起手仍会先触发整行拖拽。
+
+**修法**（client.js）：
+
+1. 行 CSS 保持 `user-select: none`，标题单独 `user-select: text; cursor: text` 并 `draggable: false`；
+2. 行记录 mousedown 落在标题上（`titlePressed`），`onDragStart` 里对这种手势
+   `preventDefault()`，把拖拽让回文本选择；
+3. 行 `onClick` 在有选区时直接返回，避免"选完标题顺手打开会话"；
+4. 会话菜单加 **复制标题**（`navigator.clipboard.writeText`），选区不好拖时一键复制。
+
+**教训**：**可拖拽容器里的可选中文本，要在子元素上把选择权夺回来**；拖拽源、选择、
+点击三者会互相抢占同一个手势，必须显式分工。
+
+---
+
+## 17. 标题不是主键：同名会话要工作区 + 时间
+
+**现象**：用户从侧栏复制标题《基模变强后剩余价值》来问，我读到的是另一个工作区里的同名会话——
+两处各有一条（一条在 `DSH_workspace`，一条在 `websession`，后者是导入来的那一条）。
+
+**原因**：标题是 `session/title` 事件折叠出来的**显示值**，不唯一；按标题检索天然会撞名。
+导入功能（DeepSeek 网页会话 → 工作区）会把同一条对话再导入一次，于是同名会话跨工作区出现。
+而当时输出只有 id + 标题，没有工作区，调用方无法判断用户指的是哪条。
+
+**修法**：
+
+- `session_search` 每条命中都带 `Workspace:`（**工作区标题**，不是锚点）和 `Created:`；
+- 新增 `workspace` 参数：接受**工作区标题**或锚点内的宿主路径，只搜那个工作区；未知地址 /
+  标题被多个工作区共用 / 不可读，都**报错**，不静默放宽成全局搜索；
+- 侧栏菜单只留 **复制会话引用**，复制 `标题 · 工作区名`，**不带锚点路径**——物理路径不该被粘进对话；
+  粘贴回来后用 `workspace` 参数区分同名会话。
+
+**教训**：
+
+1. **显示名不能当主键**——凡是要"回指实体"的地方，要么带 id，要么带唯一地址（cwd 锚点）；
+2. 检索结果要**自带消歧信息**（位置 + 时间），否则调用方只能猜；
+3. 导入/复制会制造重复实体，设计检索时先假设"名字会重复"。
+
+
+

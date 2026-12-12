@@ -24,10 +24,10 @@ const SIBLING = 'D:\\work\\sibling'
 
 function table() {
   return {
-    parent: { anchor: PARENT, grants: { canRead: [], readableBy: [] }, host: true },
-    child: { anchor: CHILD, grants: { canRead: [], readableBy: ['parent'] }, host: false },
-    grandchild: { anchor: GRANDCHILD, grants: { canRead: [], readableBy: ['child'] }, host: false },
-    sibling: { anchor: SIBLING, grants: { canRead: [], readableBy: [] }, host: false },
+    parent: { anchor: PARENT, title: 'proj', grants: { canRead: [], readableBy: [] }, host: true },
+    child: { anchor: CHILD, title: 'vfs-demo', grants: { canRead: [], readableBy: ['parent'] }, host: false },
+    grandchild: { anchor: GRANDCHILD, title: 'nested', grants: { canRead: [], readableBy: ['child'] }, host: false },
+    sibling: { anchor: SIBLING, title: 'sibling', grants: { canRead: [], readableBy: [] }, host: false },
   }
 }
 
@@ -279,8 +279,16 @@ function queryOf(overrides = {}) {
       const wanted = filters[0].values[0]
       return overrides.records !== undefined && overrides.records.has(wanted) ? [overrides.records.get(wanted)] : []
     },
+    async listSessions() {
+      return overrides.records === undefined ? [] : [...overrides.records.values()]
+    },
     async readTitleSnapshots(ids) {
-      return ids.map(id => ({ sessionId: id, status: 'fulfilled', value: { session: record(id, CHILD).header, title: { title: 'Title ' + id } } }))
+      const titles = overrides.titles ?? {}
+      return ids.map(id => ({
+        sessionId: id,
+        status: 'fulfilled',
+        value: { session: record(id, CHILD).header, title: { title: titles[id] ?? 'Title ' + id } },
+      }))
     },
     async searchSessions() {
       return { items: [{ ...record('s2', CHILD), bestMatch: { sessionId: 's2', seq: 7, type: 'assistant/message', time: 0, surface: 'current', snippet: 'the matched line' } }] }
@@ -332,6 +340,77 @@ await test('session_search formats the best match of every hit', async () => {
   assert.match(value, /1\. Session s2 — Title s2/)
   assert.match(value, /Best match: seq 7 \| assistant\/message \| current/)
   assert.match(value, /Snippet: the matched line/)
+})
+
+await test('a quoted session title finds a session no message mentions', async () => {
+  // The sidebar copies a title into another conversation; the message index
+  // alone would miss a renamed or model-worded title, so titles are folded too.
+  const records = new Map([
+    ['s2', record('s2', CHILD)],
+    ['s9', record('s9', SIBLING)],
+  ])
+  const sessionQuery = queryOf({
+    records,
+    titles: { s2: '检查并写入 test.txt 文件', s9: '检查并写入 test.txt 文件（别处）' },
+    async searchSessions() { return { items: [] } },
+  })
+  const { value } = await runTool('session_search', { query: '检查并写入 test.txt 文件' }, { sessionQuery })
+  assert.match(value, /Session search results \(1\):/)
+  assert.match(value, /Title match \(no message hit\)/)
+  assert.match(value, /Session s2 — 检查并写入 test\.txt 文件/)
+  assert.match(value, /Workspace: vfs-demo/, 'the hit names the workspace title, never its anchor')
+  assert.doesNotMatch(value, /D:\\/, 'a physical anchor must not reach the transcript')
+  assert.doesNotMatch(value, /s9/, 'a session outside the readable workspaces must not appear')
+})
+
+await test('the workspace filter separates two sessions that share a title', async () => {
+  // Two workspaces may both hold a session called "同名标题" (a re-import, a
+  // copied title). The sidebar reference names the workspace by title; a host
+  // path is still accepted for programmatic callers.
+  const records = new Map([
+    ['s2', record('s2', PARENT)],
+    ['s3', record('s3', CHILD)],
+  ])
+  const sessionQuery = queryOf({
+    records,
+    titles: { s2: '同名标题', s3: '同名标题' },
+    async searchSessions() { return { items: [] } },
+  })
+  const options = { cwd: PARENT, sessionId: 'p1', sessionQuery }
+  const parentOnly = await runTool('session_search', { query: '同名标题', workspace: 'proj' }, options)
+  assert.match(parentOnly.value, /Session s2/)
+  assert.doesNotMatch(parentOnly.value, /Session s3/)
+  assert.match(parentOnly.value, /Workspace: proj\b/)
+  const childByTitle = await runTool('session_search', { query: '同名标题', workspace: 'vfs-demo' }, options)
+  assert.match(childByTitle.value, /Session s3/)
+  assert.doesNotMatch(childByTitle.value, /Session s2/)
+  const childByPath = await runTool('session_search', { query: '同名标题', workspace: CHILD }, options)
+  assert.match(childByPath.value, /Session s3/)
+  assert.doesNotMatch(childByPath.value, /Session s2/)
+})
+
+await test('an unknown workspace is refused instead of searched broadly', async () => {
+  let caught
+  try {
+    await runTool('session_search', { query: '同名标题', workspace: 'D:\\nowhere' }, { sessionQuery: queryOf() })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught, 'an unknown workspace must throw')
+  assert.match(caught.message, /no workspace/)
+})
+
+await test('an ambiguous workspace title is refused, not guessed', async () => {
+  const workspaces = table()
+  workspaces.twin = { anchor: 'D:\\work\\twin', title: 'proj', grants: { canRead: [], readableBy: [] }, host: false }
+  let caught
+  try {
+    await runTool('session_search', { query: '同名标题', workspace: 'proj' }, { workspaces, cwd: PARENT, sessionId: 'p1', sessionQuery: queryOf() })
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught, 'a shared title must throw')
+  assert.match(caught.message, /matches 2 workspaces/)
 })
 
 await test('session_event_search formats event hits under the target title', async () => {

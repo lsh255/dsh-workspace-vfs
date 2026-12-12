@@ -91,17 +91,226 @@ async function titlesOf(ctx, ids) {
   return titles
 }
 
-function formatHit(hit, index, titles) {
+function formatHit(hit, index, titles, workspaceTitle) {
   const id = hit.header.id
   const parent = hit.header.parentSession === undefined ? 'root' : hit.header.parentSession
   const availability = [hit.live ? 'live' : '', hit.persisted ? 'persisted' : ''].filter(value => value !== '').join(', ') || 'unavailable'
   const match = hit.bestMatch
   return [
     String(index + 1) + '. Session ' + id + ' — ' + (titles.get(id) ?? 'untitled'),
+    '   Workspace: ' + workspaceTitle,
+    '   Created: ' + createdAtText(hit.header.createdAt),
     '   Parent: ' + parent,
     '   Availability: ' + availability,
     '   Best match: seq ' + String(match.seq) + ' | ' + String(match.type) + ' | ' + String(match.surface),
     '   Snippet: ' + String(match.snippet ?? '').replace(/\s+/g, ' ').slice(0, 300),
+  ].join('\n')
+}
+
+/**
+ * Render a session header's creation time.
+ * @param {unknown} createdAt epoch milliseconds (the host shape), or an ISO string in tests.
+ * @returns {string} ISO-8601 text, or 'unknown'.
+ */
+function createdAtText(createdAt) {
+  if (typeof createdAt === 'number' && Number.isFinite(createdAt)) return new Date(createdAt).toISOString()
+  if (typeof createdAt === 'string' && createdAt !== '') return createdAt
+  return 'unknown'
+}
+
+/** Cap on title-only hits one search reports. */
+const MAX_TITLE_HITS = 10
+/** Cap on the readable sessions whose titles one search folds (one batch read). */
+const MAX_TITLE_CANDIDATES = 300
+
+/**
+ * Compare a host path the way the read matrix does: case-insensitive, slash-normalized.
+ * @param {string} path host path.
+ * @returns {string} comparison key.
+ */
+function pathKey(path) {
+  return String(path).replaceAll('\\', '/').toLowerCase()
+}
+
+/**
+ * Readable workspace roots one search may cover, optionally narrowed to one
+ * workspace addressed by its exact display title or by a host path inside it.
+ *
+ * Two workspaces can hold sessions with the same title (an imported
+ * conversation re-imported elsewhere, a copied title), and the sidebar
+ * reference copies `title · workspace title` — never an anchor path. So the
+ * address here is a title first, with the authoritative host path still
+ * accepted for programmatic callers. An unknown or unreadable address is
+ * refused instead of silently searching broadly; a title shared by several
+ * workspaces asks for the path rather than guessing.
+ *
+ * @param {any} svc the workspace service.
+ * @param {any} caller caller record.
+ * @param {unknown} requested optional workspace title or host path.
+ * @returns {Promise<string[]>} readable workspace roots.
+ * @throws {Error} when the address is unknown, ambiguous, or not readable.
+ */
+async function cwdsFor(svc, caller, requested) {
+  const cwds = readableCwdsOf(svc, caller)
+  const address = typeof requested === 'string' ? requested.trim() : ''
+  if (address === '') return cwds
+  const owner = await svc.workspaceForPath(address)
+  let anchor
+  if (owner !== undefined && owner !== null) {
+    anchor = owner.anchor
+  } else {
+    const matches = anchorsTitled(svc, address)
+    if (matches.length === 0) throw new Error('no workspace "' + address + '" is known (pass its exact title or a host path inside it)')
+    if (matches.length > 1) throw new Error('workspace title "' + address + '" matches ' + String(matches.length) + ' workspaces; pass a host path inside it instead')
+    anchor = matches[0]
+  }
+  const narrowed = cwds.filter(cwd => pathKey(cwd) === pathKey(anchor))
+  if (narrowed.length === 0) throw new Error('workspace "' + address + '" is not readable from this session')
+  return narrowed
+}
+
+/**
+ * Anchors of the workspaces whose display title equals `title`.
+ * @param {any} svc the workspace service.
+ * @param {string} title exact display title (case-insensitive).
+ * @returns {string[]} matching anchors.
+ */
+function anchorsTitled(svc, title) {
+  const wanted = title.toLowerCase()
+  const store = svc.store
+  if (store === undefined || store === null || typeof store.entries !== 'function') return []
+  const anchors = []
+  for (const [, entry] of store.entries()) {
+    if (entry === undefined || entry === null) continue
+    if (typeof entry.title !== 'string' || typeof entry.anchor !== 'string') continue
+    if (entry.title.toLowerCase() === wanted) anchors.push(entry.anchor)
+  }
+  return anchors
+}
+
+/**
+ * The display title of the workspace that owns `cwd`.
+ *
+ * Search results name the workspace by title, not by anchor: the sidebar is a
+ * user-facing surface and an anchor is a physical path the user does not want
+ * sprayed into pasted references or transcripts.
+ *
+ * @param {any} svc the workspace service.
+ * @param {string} cwd session cwd (a workspace anchor).
+ * @returns {Promise<string>} the workspace title, or 'unknown'.
+ */
+async function workspaceTitleOf(svc, cwd) {
+  try {
+    const owner = await svc.workspaceForPath(String(cwd ?? ''))
+    if (owner === undefined || owner === null) return 'unknown'
+    const store = svc.store
+    const entry = store !== undefined && store !== null && typeof store.get === 'function' ? store.get(owner.wsId) : undefined
+    return entry !== undefined && entry !== null && typeof entry.title === 'string' && entry.title !== '' ? entry.title : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * Map every distinct session cwd to its workspace title, one lookup per anchor.
+ * @param {any} svc the workspace service.
+ * @param {(string | undefined)[]} cwds session cwds.
+ * @returns {Promise<Map<string, string>>} path key to workspace title.
+ */
+async function workspaceTitlesOf(svc, cwds) {
+  const titles = new Map()
+  for (const cwd of cwds) {
+    const key = pathKey(cwd)
+    if (titles.has(key)) continue
+    titles.set(key, await workspaceTitleOf(svc, cwd))
+  }
+  return titles
+}
+
+/**
+ * Sessions whose folded title contains the literal query.
+ *
+ * `searchSessions()` searches the message-content index and says nothing about
+ * the log-backed title. That leaves a real gap for the workflow this plugin
+ * documents: quote a sidebar title in another conversation and ask about it —
+ * when the title was renamed, or the model-generated title is not a verbatim
+ * substring of a message, content search alone finds nothing.
+ *
+ * The title lives in the session log, so this lists the readable corpus, keeps
+ * the caller's own session out, and folds titles for one bounded batch. Missing
+ * or failing title support degrades to no title hits instead of failing search.
+ *
+ * @param {any} ctx host context.
+ * @param {string[]} cwds readable workspace roots (the same set content search uses).
+ * @param {string} needle literal query typed by the caller.
+ * @param {Set<string>} seenIds ids already reported by the content search.
+ * @param {string | undefined} callerId the caller's own session id.
+ * @param {AbortSignal | undefined} signal cancellation.
+ * @returns {Promise<{id: string, title: string, live: boolean, persisted: boolean}[]>} title hits, in corpus order.
+ */
+async function titleHitsOf(ctx, cwds, needle, seenIds, callerId, signal) {
+  const query = String(needle ?? '').trim().toLowerCase()
+  if (query === '' || cwds.length === 0) return []
+  const service = ctx.sessionQuery
+  if (service === undefined || service === null) return []
+  if (typeof service.listSessions !== 'function' || typeof service.readTitleSnapshots !== 'function') return []
+  let records
+  try {
+    records = await service.listSessions(signal)
+  } catch {
+    return []
+  }
+  const readable = new Set(cwds.map(pathKey))
+  const candidates = (Array.isArray(records) ? records : [])
+    .filter(record => {
+      const header = record === undefined || record === null ? undefined : record.header
+      if (header === undefined || typeof header.id !== 'string') return false
+      if (header.id === callerId || seenIds.has(header.id)) return false
+      return typeof header.cwd === 'string' && header.cwd !== '' && readable.has(pathKey(header.cwd))
+    })
+    .slice(0, MAX_TITLE_CANDIDATES)
+  if (candidates.length === 0) return []
+  let snapshots
+  try {
+    snapshots = await service.readTitleSnapshots(candidates.map(record => record.header.id), signal)
+  } catch {
+    return []
+  }
+  const byId = new Map(candidates.map(record => [record.header.id, record]))
+  const hits = []
+  for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+    if (snapshot === undefined || snapshot === null || snapshot.status !== 'fulfilled') continue
+    const title = snapshot.value?.title?.title
+    if (typeof title !== 'string' || title === '' || !title.toLowerCase().includes(query)) continue
+    const record = byId.get(snapshot.sessionId)
+    if (record === undefined) continue
+    hits.push({
+      id: record.header.id,
+      title,
+      live: record.live === true,
+      persisted: record.persisted === true,
+      cwd: record.header.cwd,
+      createdAt: record.header.createdAt,
+    })
+    if (hits.length >= MAX_TITLE_HITS) break
+  }
+  return hits
+}
+
+/**
+ * Render one title-only hit.
+ * @param {{id: string, title: string, live: boolean, persisted: boolean}} hit title hit.
+ * @param {number} index zero-based position in the whole result.
+ * @returns {string} the formatted entry.
+ */
+function formatTitleHit(hit, index, workspaceTitle) {
+  const availability = [hit.live ? 'live' : '', hit.persisted ? 'persisted' : ''].filter(value => value !== '').join(', ') || 'unavailable'
+  return [
+    String(index + 1) + '. Session ' + hit.id + ' — ' + hit.title,
+    '   Workspace: ' + workspaceTitle,
+    '   Created: ' + createdAtText(hit.createdAt),
+    '   Title match (no message hit); availability: ' + availability,
+    '   Read it with session_event_search({ "sessionId": "' + hit.id + '", "query": "…" }).',
   ].join('\n')
 }
 
@@ -121,11 +330,12 @@ export function apply(ctx) {
 
   register({
     name: 'session_search',
-    description: 'Search prior sessions the caller workspace may read.',
+    description: 'Search prior sessions the caller workspace may read, by message text and by session title. Every hit names its workspace; pass workspace to search one workspace only.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Literal full-text query over prior session history.' },
+        workspace: { type: 'string', description: 'Only search sessions in this workspace: its exact title, or a host path inside it.' },
         session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional session ids to include.' },
         created_at_from: { type: 'string', description: 'Inclusive ISO 8601 lower bound on session creation.' },
         created_at_to: { type: 'string', description: 'Inclusive ISO 8601 upper bound on session creation.' },
@@ -138,7 +348,7 @@ export function apply(ctx) {
     async execute(args, exec) {
       const svc = await serviceOf(ctx)
       const caller = await describeCaller(svc, exec)
-      const cwds = readableCwdsOf(svc, caller)
+      const cwds = await cwdsFor(svc, caller, args.workspace)
       if (cwds.length === 0) return 'No prior session matches found.'
       const sessionFilters = [{ kind: 'cwd', values: cwds }]
       if (Array.isArray(args.session_ids) && args.session_ids.length > 0) {
@@ -160,11 +370,15 @@ export function apply(ctx) {
       const items = (Array.isArray(page.items) ? page.items : [])
         .filter(hit => hit.header.id !== caller.sessionId)
         .slice(0, MAX_SESSION_HITS)
-      if (items.length === 0) return 'No prior session matches found.'
+      const titleHits = await titleHitsOf(ctx, cwds, String(args.query ?? ''), new Set(items.map(hit => hit.header.id)), caller.sessionId, exec.signal)
+      if (items.length === 0 && titleHits.length === 0) return 'No prior session matches found.'
       const titles = await titlesOf(ctx, items.map(hit => hit.header.id))
-      return ['Session search results (' + String(items.length) + '):']
-        .concat(items.map((hit, index) => formatHit(hit, index, titles)))
-        .join('\n')
+      const workspaceTitles = await workspaceTitlesOf(svc, [...items.map(hit => hit.header.cwd), ...titleHits.map(hit => hit.cwd)])
+      const labelOf = cwd => workspaceTitles.get(pathKey(cwd)) ?? 'unknown'
+      const lines = ['Session search results (' + String(items.length + titleHits.length) + '):']
+        .concat(items.map((hit, index) => formatHit(hit, index, titles, labelOf(hit.header.cwd))))
+      for (let index = 0; index < titleHits.length; index++) lines.push(formatTitleHit(titleHits[index], items.length + index, labelOf(titleHits[index].cwd)))
+      return lines.join('\n')
     },
   })
 
