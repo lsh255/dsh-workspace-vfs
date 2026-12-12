@@ -360,6 +360,12 @@ every host-side module.
   Linux/other sandbox backends are not wired. When no provider is available the
   run honestly falls back to `unconfined: true`; `requireSandbox` makes it fail
   closed instead.
+* **Resource caps:** each virtual workspace's overlay is capped at 256 MB
+  (configurable; a write over the cap fails `ENOSPC`), and the runner allows at
+  most 4 concurrent commands (further runs queue). `/state` reports
+  `usage: {bytes, files, maxBytes, maxFiles}` per workspace. Job-object memory
+  and active-process limits are **not** set: the DSH sandbox backend only
+  assigns a kill-on-close Job, which reaps descendants on termination.
 * The package is installed as a `link:` to the source directory. Move or delete
   that directory and the plugin deactivates itself (the gates in the block turn
   it off); re-run `INSTALL.cmd` from the new location to bring it back.
@@ -377,7 +383,7 @@ every host-side module.
 
 ## Tests
 
-164 assertions, no framework:
+167 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

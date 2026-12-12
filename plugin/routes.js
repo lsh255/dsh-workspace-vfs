@@ -247,6 +247,10 @@ export function apply(ctx) {
         }
         const entries = svc.store.entries().map(([id, entry]) => ({ id, ...entry }))
         const tree = buildTree(entries.map(entry => ({ id: entry.id, anchor: entry.anchor })))
+        const usageById = new Map()
+        for (const entry of entries) {
+          try { usageById.set(entry.id, await svc.usageOf(entry.id)) } catch { /* usage is advisory */ }
+        }
         const rows = entries.map(entry => ({
           id: entry.id,
           title: titles.get(entry.id) ?? entry.title,
@@ -260,6 +264,7 @@ export function apply(ctx) {
           temporary: svc.accessFramesOf(entry.id),
           policy: svc.policyOf(entry.id),
           effectivePolicy: svc.effectivePolicyOf(entry.id),
+          usage: usageById.get(entry.id),
           parentId: tree.find(row => row.id === entry.id)?.parentId ?? null,
           depth: tree.find(row => row.id === entry.id)?.depth ?? 0,
         }))

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { normalizeVPath, toVirtual, toHost, isInsideVPath } from '../lib/paths.js'
 import { canRead, grantRead, revokeRead, applyParentDefault, normalizeGrants } from '../lib/grants.js'
 import { Overlay, encodeSegment, decodeSegment } from '../lib/overlay.js'
+import { Quota } from '../lib/quota.js'
 import { Store, normalizeTable } from '../lib/store.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
@@ -203,6 +204,23 @@ await test('kind is derived from the host flag, so old tables migrate', async ()
   assert.equal(table.workspaces.disk.kind, 'passthrough')
   assert.equal(table.workspaces.virtual.kind, 'virtual')
   assert.equal(table.workspaces.missing.kind, 'virtual')
+})
+
+console.log('overlay quota')
+
+await test('the quota counts overlay bytes and refuses a write that would cross it', async () => {
+  const qRoot = join(base, 'quota-root')
+  const dir = join(qRoot, 'overlay', 'q', 'files')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'a.txt'), 'abc')
+  const quota = new Quota(qRoot, { maxBytes: 5 })
+  const usage = await quota.usage('q', { fresh: true })
+  assert.deepEqual({ bytes: usage.bytes, files: usage.files }, { bytes: 3, files: 1 })
+  await quota.check('q', 2)
+  let caught
+  try { await quota.check('q', 3) } catch (error) { caught = error }
+  assert.equal(caught.code, 'ENOSPC')
+  assert.match(caught.message, /overlay quota exceeded/)
 })
 
 console.log('access chain')

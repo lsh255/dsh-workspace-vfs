@@ -392,6 +392,22 @@ await test('the advertised sandbox mode follows the provider, not the preset', a
   services.delete('sandboxPolicy')
 })
 
+await test('the overlay quota refuses a write that would cross the cap and reports usage', async () => {
+  const quietCtx = { get() { return undefined }, provide() {}, logger: { warn() {}, info() {} } }
+  const tight = new WorkspaceVfs(quietCtx, { root: join(base, 'storage-tight'), quota: { maxBytes: 8 } })
+  await tight.ready
+  const id = await tight.register({ anchor: join(base, 'tight-anchor') })
+  const world = await tight.worldFor(id)
+  await world.writeText('/small.txt', 'abc')
+  const usage = await tight.usageOf(id)
+  assert.equal(usage.bytes, 3)
+  assert.equal(usage.maxBytes, 8)
+  let caught
+  try { await world.writeText('/big.txt', 'x'.repeat(10)) } catch (error) { caught = error }
+  assert.ok(caught, 'a write over the cap must fail')
+  assert.equal(caught.code, 'ENOSPC')
+})
+
 await rm(base, { recursive: true, force: true })
 console.log('')
 console.log('passed=' + passed + ' failed=' + failed)

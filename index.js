@@ -18,6 +18,7 @@ import { joinVPath, normalizeVPath } from './lib/paths.js'
 import { Overlay } from './lib/overlay.js'
 import { effectivePolicy, hiddenRule, isHidden, normalizePolicy } from './lib/policy.js'
 import { Runner } from './lib/runner.js'
+import { Quota } from './lib/quota.js'
 import { Store } from './lib/store.js'
 import { HostWorld, World } from './lib/vfs.js'
 
@@ -86,7 +87,9 @@ export class WorkspaceVfs {
   /**
    * @param {any} ctx cordis context.
    * @param {{root?: string, defaultMountMode?: 'read' | 'overlay',
-   *          runner?: {binaries?: string[], timeoutMs?: number, maxBytes?: number, maxFiles?: number}, 
+   *          runner?: {binaries?: string[], timeoutMs?: number, maxBytes?: number, maxFiles?: number,
+   *                    maxConcurrent?: number, requireSandbox?: boolean},
+   *          quota?: {maxBytes?: number, maxFiles?: number},
    *          maxScanFiles?: number, log?: (line: string) => void}} [config] plugin config.
    */
   constructor(ctx, config = {}) {
@@ -96,12 +99,17 @@ export class WorkspaceVfs {
     this.log = config.log ?? (line => { try { ctx.logger?.warn?.('[workspace-vfs] ' + line) } catch { /* logging is best effort */ } })
     this.audit = new AuditLog(join(this.root, 'audit.log'))
     this.store = new Store(this.root, { log: this.log })
+    this.quota = new Quota(this.root, {
+      maxBytes: config.quota?.maxBytes ?? 256 * 1024 * 1024,
+      maxFiles: config.quota?.maxFiles ?? 20000,
+    })
     this.runner = new Runner({
       pluginRoot: this.root,
       binaries: config.runner?.binaries ?? ['git', 'node', 'npm', 'npx', 'python', 'python3', 'pip', 'rg', 'jq'],
       timeoutMs: config.runner?.timeoutMs ?? 120000,
       maxBytes: config.runner?.maxBytes ?? 200 * 1024 * 1024,
       maxFiles: config.runner?.maxFiles ?? 20000,
+      maxConcurrent: config.runner?.maxConcurrent ?? 4,
       // Host variables (beyond the built-in allowlist) that child processes may
       // inherit. Empty by default: permission isolation denies by omission.
       envAllow: Array.isArray(config.runner?.envAllow) ? config.runner.envAllow.map(String) : [],
@@ -215,7 +223,7 @@ export class WorkspaceVfs {
     if (entry === undefined) return undefined
     const world = entry.host === true
       ? new HostWorld({ wsId, entry, pluginRoot: this.root, store: this.store, options: { maxScanFiles: this.config.maxScanFiles } })
-      : new World({ wsId, entry, pluginRoot: this.root, store: this.store, options: { maxScanFiles: this.config.maxScanFiles } })
+      : new World({ wsId, entry, pluginRoot: this.root, store: this.store, quota: this.quota, options: { maxScanFiles: this.config.maxScanFiles } })
     await world.init()
     this.worlds.set(wsId, world)
     return world
@@ -550,6 +558,16 @@ export class WorkspaceVfs {
     this.invalidate()
     await this.audit.log({ kind: 'revoke', actor: actorId, target: targetId, changed })
     return changed
+  }
+
+  /**
+   * Overlay usage of one workspace, for `/state` and quota diagnostics.
+   * @param {string} wsId workspace id.
+   * @returns {Promise<{bytes: number, files: number, maxBytes: number, maxFiles: number}>} usage and caps.
+   */
+  async usageOf(wsId) {
+    const usage = await this.quota.usage(wsId)
+    return { ...usage, maxBytes: this.quota.maxBytes, maxFiles: this.quota.maxFiles }
   }
 
   /**

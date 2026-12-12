@@ -44,6 +44,7 @@ export const REQUIRED_FILES = [
   'lib/runner.js',
   'lib/policy.js',
   'lib/hidden-world.js',
+  'lib/quota.js',
   'lib/tool-schema.js',
   'plugin/fs.js',
   'plugin/shell.js',

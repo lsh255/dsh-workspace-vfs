@@ -301,16 +301,16 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
-| `test/run.mjs` | 33 | paths / grants / overlay / vfs / store（含 kind 迁移）/ 对账 / 访问链策略 / 托管块语义比较 |
+| `test/run.mjs` | 34 | paths / grants / overlay / vfs / store（含 kind 迁移）/ **overlay 配额** / 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
-| `test/runner.mjs` | 15 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、denial 与 runnerFailed 分类、审计） |
-| `test/smoke.mjs` | 30 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 |
+| `test/runner.mjs` | 16 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、denial 与 runnerFailed 分类、**并发上限**、审计） |
+| `test/smoke.mjs` | 31 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 + **配额** |
 | `test/policy.mjs` | 12 | 命令前缀/通配匹配、allow 交集、隐藏路径 glob 与祖先、继承折叠、隐藏视图、影响预览 |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **164** | 无框架，纯 `node:assert` |
+| 合计 | **167** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
@@ -412,6 +412,17 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   hover 写明"读写直接落盘（无文件权限隔离）"；虚拟行写"读写经 overlay"。
 - **不是"没有权限"**：直通只表示没有 overlay/commit；访问链、跨区读矩阵、工作区策略仍然生效。
   隔离差异在**落盘路径**，不在授权。
+
+### 14.6 资源约束（P1-2）
+
+- **overlay 配额**：每个 virtual 工作区的 overlay 内容目录有字节上限（默认 256MB，per workspace）。
+  写入前在 `World.writeText` 检查（`lib/quota.js`），超限抛 `ENOSPC`；计数带 2s 缓存，写/删后失效。
+  `/state` 的每个工作区带 `usage: {bytes, files, maxBytes, maxFiles}`。passthrough 工作区不配额。
+- **runner 并发上限**：`maxConcurrent`（默认 4）信号量；超出的 run 排队，不会同时物化/执行。
+- **已有**：命令超时（`timeoutMs`）、物化大小/文件数上限（`runner.maxBytes/maxFiles`）。
+- **Job object**：沙箱后端（DSH windows-acl runner）用受限令牌 + **kill-on-close Job** 启动子进程，
+  终止时其后代会被回收；但 **Job 的内存/活动进程数上限** 未设置——DSH sandbox 不暴露这些 limit，
+  需要 native/FFI 扩展。
 
 ---
 

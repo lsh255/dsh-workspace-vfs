@@ -202,6 +202,18 @@ await test('danger-full-access skips the wrapper by design', async () => {
   assert.equal(calls, 0)
   assert.equal(result.unconfined, true)
 })
+await test('concurrent runs queue behind maxConcurrent', async () => {
+  const limited = new Runner({ pluginRoot, binaries: ['node'], timeoutMs: 20000, maxConcurrent: 1 })
+  const started = Date.now()
+  const [first, second] = await Promise.all([
+    limited.run({ world, wsId: 'w', argv: ['node', '-e', 'setTimeout(() => {}, 200)'], cwd: '/' }),
+    limited.run({ world, wsId: 'w', argv: ['node', '-e', 'setTimeout(() => {}, 200)'], cwd: '/' }),
+  ])
+  assert.equal(first.exitCode, 0)
+  assert.equal(second.exitCode, 0)
+  assert.ok(Date.now() - started >= 350, 'two 200ms runs on one slot cannot overlap')
+})
+
 await test('audit records the run', async () => {
   assert.ok(notes.some(n => n.kind === 'runner-run'))
   assert.ok(notes.some(n => n.unconfined === true))

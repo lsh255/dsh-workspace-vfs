@@ -171,7 +171,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | ID | 任务 | 验收 |
 | --- | --- | --- |
 | P1-1 ✅ | **Windows 沙箱**（2026-12-13 完成）：runner 委托 `ctx.sandbox.confine`（DSH 的 windows-acl restricted-token runner），scratch work 目录即受限写根；virtual 工作区最多 `workspace-write`（收窄 preset），passthrough 工作区继承 preset；无 provider 时诚实降级为 `unconfined:true`，`requireSandbox` 可改成 fail-closed | 子进程只能写 scratch/私有临时目录，越界写被 ACL 拒绝 |
-| P1-2 | 资源上限：进程数/超时/内存、overlay 配额（超时与物化大小上限已有；内存/进程数/Job object 未做） | 超限启动/写入被拒，`/state` 显示用量 |
+| P1-2 ✅（部分） | **资源约束**（2026-12-13）：overlay 配额（字节上限、`ENOSPC`、`/state.usage`）、runner 并发上限 `maxConcurrent`；超时与物化上限已有。Job object：沙箱后端已用 kill-on-close Job 回收后代；**内存/活动进程数上限未做**（DSH sandbox 不暴露 limit，需 native） | 超限写入被拒、并发被限；内存上限待 native 扩展 |
 | P1-3 | 会话级策略收窄（Q2 的"收窄"部分）+ 决策账本（pending/answer） | 会话策略不能比工作区宽；ask 无 approval 时 pending 可答 |
 | P1-4 | 挂载 config 显式注入凭据（Q4 的后半） | 凭据只在挂载内可见，审计可追踪 |
 
