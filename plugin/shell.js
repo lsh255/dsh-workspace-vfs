@@ -77,6 +77,23 @@ function mergedEnv(env, dshEnv) {
   return out
 }
 
+/** Sandbox mode ranks, narrowest first; used to intersect with the DSH preset. */
+const MODE_RANK = { 'read-only': 0, 'workspace-write': 1, 'danger-full-access': 2 }
+
+/**
+ * The narrower of two sandbox modes. A workspace may narrow the DSH preset but
+ * never widen it.
+ * @param {string | undefined} a first mode.
+ * @param {string | undefined} b second mode.
+ * @returns {string | undefined} the narrower mode.
+ */
+function narrowestMode(a, b) {
+  const valid = value => value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access'
+  if (!valid(a)) return valid(b) ? b : undefined
+  if (!valid(b)) return a
+  return MODE_RANK[a] <= MODE_RANK[b] ? a : b
+}
+
 /** The `ctx.shell` provider. */
 export class WorkspaceShell {
   /**
@@ -95,16 +112,14 @@ export class WorkspaceShell {
    * The sandbox mode this executor applies by default. `undefined` is honest:
    * without a host sandbox provider commands run in the controlled runner
    * (scratch + scrubbed env) but are not confined by the OS, and the audit
-   * records `unconfined: true`. When a provider exists, the mode comes from the
-   * DSH permission preset so an escalated call can widen it per request.
-   * @returns {'read-only' | 'workspace-write' | 'danger-full-access' | undefined} the default mode.
+   * records `unconfined: true`. With a provider, workspace commands default to
+   * `workspace-write` (a virtual workspace narrows the DSH preset); a
+   * passthrough workspace inherits the preset instead.
+   * @returns {'workspace-write' | undefined} the default mode.
    */
   get sandboxMode() {
     const sandbox = typeof this.ctx?.get === 'function' ? this.ctx.get('sandbox') : undefined
     if (sandbox === undefined || sandbox === null || typeof sandbox.confine !== 'function') return undefined
-    const policy = this.ctx.get('sandboxPolicy')
-    const mode = policy === undefined || policy === null ? undefined : policy.defaultMode
-    if (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access') return mode
     return 'workspace-write'
   }
 
@@ -190,6 +205,12 @@ export class WorkspaceShell {
         if (result.unknown !== undefined && result.unknown !== null) {
           // `onExpiry: 'none'` arms no timer: the caller bounds its own wait.
           const timeoutMs = spec.onExpiry === 'none' ? 0 : spec.timeoutMs
+          const entry = svc.store.get(owner.wsId)
+          const passthrough = entry !== undefined && entry.host === true
+          const requestedMode = spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null ? spec.sandboxPolicy.mode : undefined
+          // A virtual workspace narrows the DSH preset to at most
+          // `workspace-write`; a passthrough workspace inherits the preset.
+          const callMode = passthrough ? requestedMode : narrowestMode(requestedMode, 'workspace-write')
           try {
             const outcome = await svc.runner.run({
               world: view,
@@ -202,9 +223,7 @@ export class WorkspaceShell {
               timeoutMs,
               extraEnv: env,
               stdin: spec.stdin,
-              // An escalated call (`danger-full-access`) is the caller's
-              // approved widening; plain calls inherit the default mode.
-              sandboxMode: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null ? spec.sandboxPolicy.mode : undefined,
+              sandboxMode: callMode,
               sessionId: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null && typeof spec.sandboxPolicy.sessionId === 'string'
                 ? spec.sandboxPolicy.sessionId
                 : spec.sessionId,

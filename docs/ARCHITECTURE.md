@@ -303,14 +303,14 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | --- | --- | --- |
 | `test/run.mjs` | 33 | paths / grants / overlay / vfs / store（含 kind 迁移）/ 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
-| `test/runner.mjs` | 13 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、审计） |
+| `test/runner.mjs` | 15 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、denial 与 runnerFailed 分类、审计） |
 | `test/smoke.mjs` | 30 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 |
 | `test/policy.mjs` | 12 | 命令前缀/通配匹配、allow 交集、隐藏路径 glob 与祖先、继承折叠、隐藏视图、影响预览 |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **162** | 无框架，纯 `node:assert` |
+| 合计 | **164** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
@@ -368,9 +368,12 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   从宿主继承的，是子进程运行时自身行为（实测：只传 `PATH` 的 `spawnSync` 也会出现这些）。
 - **沙箱：委托 `ctx.sandbox`（P1-1）**：runner 在 spawn 前调 `ctx.sandbox.confine(argv, {mode, workspaceRoot: scratch work})`，
   Windows 上由 DSH 的 **windows-acl restricted-token runner** 执行（写 SID 只授予 scratch work + 私有临时目录）。
-  模式来自 `ctx.sandboxPolicy`（受 DSH 权限 preset 控制），`danger-full-access`（审批后）不包沙箱；
+  模式来自 `ctx.sandboxPolicy`（受 DSH 权限 preset 控制）并按工作区收窄：**virtual 工作区最多
+  `workspace-write`**（preset 是天花板，工作区可以收窄），**passthrough 工作区继承 preset**
+  （用户选 `danger-full-access` 时直通区不包沙箱）；`danger-full-access`（审批后）不包沙箱；
   没有 provider 时诚实降级为 `unconfined: true`，`requireSandbox` 可改成 fail-closed。审计 `sandbox` 字段记录
-  `{mode, enforcement, confined}`。仍未做：Job object（进程树用 `taskkill /T`）、内存/进程数上限、Linux 后端。
+  `{mode, denied, enforcement, runnerFailed}`（与 `dsh-tool-bash` 的 output schema 对齐：denial 命中记 `denied`，runner 自身失败记 `runnerFailed`）。
+  仍未做：Job object（进程树用 `taskkill /T`）、内存/进程数上限、Linux 后端。
 - **PTC 不受影响**：`run_code` 经 `ctx.subprocess` 起 worker，仍是宿主进程；每次运行按
   trusted-code 处理，README 明示。
 - **preset 里的 `tool-pwsh` 改不到**：托管块只作用于 base 组合，agent preset 是独立的 loader

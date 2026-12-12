@@ -114,12 +114,49 @@ await test('a sandbox wrapper replaces the argv and the run is audited as confin
   assert.equal(result.exitCode, 0)
   assert.equal(result.stdout, 'wrapped')
   assert.equal(result.unconfined, false)
-  assert.equal(result.sandbox.confined, true)
+  assert.equal(result.sandbox.denied, false)
+  assert.equal(result.sandbox.mode, 'workspace-write')
   assert.equal(result.sandbox.enforcement, 'partial')
   assert.deepEqual(calls[0].argv, ['node', '--version'])
   assert.equal(calls[0].policy.mode, 'workspace-write')
   assert.ok(calls[0].policy.workspaceRoot.includes('run-'), 'the scratch work dir is the writable root')
-  assert.ok(records.some(record => record.kind === 'runner-run' && record.sandbox !== undefined && record.sandbox.confined === true))
+  assert.ok(records.some(record => record.kind === 'runner-run' && record.sandbox !== undefined && record.sandbox.denied === false))
+})
+
+await test('a confinement denial is reported as denied, not as a runner failure', async () => {
+  const denied = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async () => ({
+      argv: [process.execPath, '-e', 'process.stderr.write("Access is denied.");process.exit(1)'],
+      enforcement: 'partial',
+      denialSignatures: ['access is denied'],
+      runnerFailureRules: [{ allowedExitCodes: [127], fatalSignatures: ['windows-acl-run: '] }],
+    }),
+  })
+  const result = await denied.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' })
+  assert.equal(result.exitCode, 1)
+  assert.equal(result.sandbox.denied, true)
+  assert.equal(result.sandbox.runnerFailed, undefined)
+})
+
+await test('a failed sandbox runner is reported as runnerFailed', async () => {
+  const broken = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async () => ({
+      argv: [process.execPath, '-e', 'process.stderr.write("windows-acl-run: cannot start\\n");process.exit(127)'],
+      enforcement: 'partial',
+      denialSignatures: ['access is denied'],
+      runnerFailureRules: [{ allowedExitCodes: [127], fatalSignatures: ['windows-acl-run: '] }],
+    }),
+  })
+  const result = await broken.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' })
+  assert.equal(result.exitCode, 127)
+  assert.equal(result.sandbox.runnerFailed, true)
+  assert.equal(result.sandbox.denied, false)
 })
 
 await test('an unavailable sandbox falls back to an unconfined run and says so', async () => {
@@ -134,7 +171,7 @@ await test('an unavailable sandbox falls back to an unconfined run and says so',
   const result = await broken.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' })
   assert.equal(result.exitCode, 0)
   assert.equal(result.unconfined, true)
-  assert.equal(result.sandbox.confined, false)
+  assert.equal(result.sandbox, undefined)
   assert.ok(records.some(record => record.kind === 'sandbox-unavailable'))
 })
 

@@ -347,9 +347,12 @@ every host-side module.
 * **The sandbox is delegated to DSH's `ctx.sandbox` (Windows: the windows-acl
   restricted-token runner).** Commands run with a write SID granted only on the
   scratch work directory and a private temp dir, so a write outside it is denied
-  by the OS; the mode follows the DSH permission preset (`workspace-write` by
-  default), and an approved `danger-full-access` call runs unconfined. The audit
-  record carries `sandbox: {mode, enforcement, confined}`. Enforcement is
+  by the OS. A **virtual workspace narrows the DSH preset to at most
+  `workspace-write`** (that is what the plugin is for: the preset is a ceiling,
+  and the workspace may narrow it); a **passthrough workspace inherits the
+  preset**, so the host's `danger-full-access` choice still runs unconfined
+  there. The audit record carries `sandbox: {mode, denied, enforcement,
+  runnerFailed}` (the same shape `dsh-tool-bash` validates). Enforcement is
   **partial** (network and other AppContainer ACLs are outside this vocabulary),
   there is **no Job object** (the process tree is killed with `taskkill /T`), and
   Linux/other sandbox backends are not wired. When no provider is available the
@@ -372,7 +375,7 @@ every host-side module.
 
 ## Tests
 
-162 assertions, no framework:
+164 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

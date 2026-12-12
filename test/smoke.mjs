@@ -380,13 +380,13 @@ await test('the preset PowerShell tool is denied in every agent scope', async ()
   assert.equal(restricitions.length, 1)
 })
 
-await test('the advertised sandbox mode follows the DSH preset and the provider', async () => {
+await test('the advertised sandbox mode follows the provider, not the preset', async () => {
   const bare = new WorkspaceShell(ctx)
   assert.equal(bare.sandboxMode, undefined)
   services.set('sandbox', { confine: async () => undefined })
-  services.set('sandboxPolicy', { defaultMode: 'read-only' })
+  services.set('sandboxPolicy', { defaultMode: 'danger-full-access' })
   const confined = new WorkspaceShell(ctx)
-  assert.equal(confined.sandboxMode, 'read-only')
+  assert.equal(confined.sandboxMode, 'workspace-write')
   services.delete('sandbox')
   assert.equal(new WorkspaceShell(ctx).sandboxMode, undefined)
   services.delete('sandboxPolicy')
