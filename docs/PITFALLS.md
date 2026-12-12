@@ -396,5 +396,40 @@ parameters: {
 2. 检索结果要**自带消歧信息**（位置 + 时间），否则调用方只能猜；
 3. 导入/复制会制造重复实体，设计检索时先假设"名字会重复"。
 
+---
 
+## 18. 接管 ctx.shell：停 provider、停 pwsh 工具、env 用 allowlist
+
+**现象**：把 `workspace-vfs-shell` 插进托管块后，DSH 起不来（`service "shell" has been registered`）；
+或者起来了，模型却还在用 `pwsh`。
+
+**原因**：
+
+1. `ctx.shell` 的提供者不是"shell 这个包"，而是 stock 的 `bash-sandbox`（POSIX）/
+   `pwsh-sandbox`（Windows）行；不先停掉它们，我们的 `ctx.provide('shell')` 就是重复注册。
+2. 工作区 shell 是 **POSIX 命令语言**（引号/变量/管道/重定向/内建），PowerShell 语法跑不了；
+   `tool-pwsh` 必须停用，`tool-bash` 在 Windows 上要**显式打开**（base 按平台默认把它关了）。
+3. env 不能是"名字像密钥才过滤"的黑名单：`GH_PAT`、`DSH_TEST_LEAK` 这类名字会漏。
+   安全默认必须是 allowlist。
+
+**修法**（`tools/patch-block.mjs`，每一行都带 `!!js` 闸门）：
+
+~~~yaml
+- id: bash-sandbox
+  disabled: <plugin/shell.js 存在>
+- id: pwsh-sandbox
+  disabled: <plugin/shell.js 存在>
+- id: tool-pwsh
+  disabled: <plugin/shell.js 存在>
+- id: tool-bash
+  disabled: !!js 'process.platform === "win32" && !<plugin/shell.js 存在>'
+~~~
+
+`ctx.subprocess` **不动**：PTC 的 `run_code` 靠它起 worker；接管会直接让它不可用。
+
+**教训**：
+
+1. 替换一个 cordis 服务，先找**真正的提供者行**，不要按包名猜；
+2. 换命令语言就换工具：POSIX shell 不能假装是 PowerShell；
+3. 安全默认是 allowlist——"名字不像密钥"不是理由。
 

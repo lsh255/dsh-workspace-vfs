@@ -260,6 +260,21 @@ await test('a missing block is never current', async () => {
   assert.equal(sameBlock(buildBlock('C:\\a'), undefined), false)
 })
 
+await test('the block takes over the shell providers and keeps run_code on subprocess', async () => {
+  const block = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
+  // The two stock ctx.shell providers step aside while the workspace shell exists.
+  assert.match(block, /- id: bash-sandbox\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/
+)
+  assert.match(block, /- id: pwsh-sandbox\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
+  // PowerShell syntax cannot run on the POSIX command language, so that tool goes.
+  assert.match(block, /- id: tool-pwsh\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
+  // bash stays available on Windows once the workspace shell is installed.
+  assert.match(block, /- id: tool-bash\n  disabled: !!js 'process\.platform === "win32" && !process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
+  // The provider itself is inserted, and subprocess is deliberately not touched.
+  assert.match(block, /- id: workspace-vfs-shell\n      name: dsh-workspace-vfs\/shell/)
+  assert.doesNotMatch(block, /- id: subprocess\n/)
+})
+
 console.log('registry reconcile')
 
 /** A table of bare rows for the reconcile tests. */

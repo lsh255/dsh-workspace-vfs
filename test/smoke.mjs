@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { WorkspaceVfs } from '../index.js'
 import { WorkspaceFileSystem } from '../plugin/fs.js'
+import { WorkspaceShell } from '../plugin/shell.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -238,6 +239,65 @@ await test('raising above the base needs approval', async () => {
   assert.equal(svc.accessOf('w-child'), 'read')
   await svc.setBaseAccess('w-child', 'write')
   assert.equal(svc.accessOf('w-child'), 'write')
+})
+
+console.log('shell executor')
+
+await test('a builtin runs against the workspace world', async () => {
+  const shell = new WorkspaceShell(ctx)
+  assert.equal(shell.sandboxMode, undefined)
+  const execution = await shell.execute(shell.resolve({ command: 'echo hello', workdir: childAnchor }))
+  assert.equal(execution.status, 'completed')
+  assert.equal(execution.exitCode, 0)
+  const result = await execution.result()
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout.text, 'hello\n')
+  assert.equal(result.timedOut, false)
+  assert.equal(result.aborted, false)
+})
+
+await test('an allowlisted binary runs in the controlled runner', async () => {
+  const shell = new WorkspaceShell(ctx)
+  const execution = await shell.execute(shell.resolve({ command: 'node -e "console.log(\'from-node\')"', workdir: childAnchor }))
+  const result = await execution.result()
+  assert.equal(result.exitCode, 0, result.stderr.text)
+  assert.match(result.stdout.text, /from-node/)
+  // No OS sandbox yet: the runner reports the workspace as unconfined.
+  assert.equal(execution.unconfined, true)
+})
+
+await test('the environment is a policy: a host secret is not inherited', async () => {
+  const previous = process.env.DSH_TEST_LEAK
+  process.env.DSH_TEST_LEAK = 'leak'
+  try {
+    const shell = new WorkspaceShell(ctx)
+    const execution = await shell.execute(shell.resolve({
+      command: 'node -e "console.log(process.env.DSH_TEST_LEAK ?? \'scrubbed\')"',
+      workdir: childAnchor,
+    }))
+    const result = await execution.result()
+    assert.equal(result.stdout.text.trim(), 'scrubbed')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_TEST_LEAK
+    else process.env.DSH_TEST_LEAK = previous
+  }
+})
+
+await test('the handle drains its output once for background readers', async () => {
+  const shell = new WorkspaceShell(ctx)
+  const execution = await shell.execute(shell.resolve({ command: 'echo drain', workdir: childAnchor }))
+  const first = execution.readOutput()
+  assert.match(first.delta, /drain/)
+  assert.equal(execution.readOutput().delta, '')
+})
+
+await test('an unowned working directory is refused, not run on the host', async () => {
+  const shell = new WorkspaceShell(ctx)
+  const execution = await shell.execute(shell.resolve({ command: 'echo escaped', workdir: join(base, 'outside') }))
+  const result = await execution.result()
+  assert.equal(result.exitCode, 2)
+  assert.match(result.stderr.text, /no workspace owns the working directory/)
+  assert.equal(result.stdout.text, '')
 })
 
 await rm(base, { recursive: true, force: true })

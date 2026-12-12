@@ -22,6 +22,7 @@ export const PACKAGE = 'dsh-workspace-vfs'
 export const ENTRY_SPECIFIERS = [
   PACKAGE,
   PACKAGE + '/fs',
+  PACKAGE + '/shell',
   PACKAGE + '/spill',
   PACKAGE + '/tools-search',
   PACKAGE + '/tools-session',
@@ -39,7 +40,10 @@ export const REQUIRED_FILES = [
   'lib/overlay.js',
   'lib/store.js',
   'lib/vfs.js',
+  'lib/shell.js',
+  'lib/runner.js',
   'plugin/fs.js',
+  'plugin/shell.js',
   'plugin/spill.js',
   'plugin/tools-search.js',
   'plugin/tools-session.js',

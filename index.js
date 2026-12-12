@@ -101,6 +101,9 @@ export class WorkspaceVfs {
       timeoutMs: config.runner?.timeoutMs ?? 120000,
       maxBytes: config.runner?.maxBytes ?? 200 * 1024 * 1024,
       maxFiles: config.runner?.maxFiles ?? 20000,
+      // Host variables (beyond the built-in allowlist) that child processes may
+      // inherit. Empty by default: permission isolation denies by omission.
+      envAllow: Array.isArray(config.runner?.envAllow) ? config.runner.envAllow.map(String) : [],
       audit: this.audit,
       log: this.log,
     })

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../lib/store.js'
 import { World } from '../lib/vfs.js'
-import { Runner, RunnerError } from '../lib/runner.js'
+import { Runner, RunnerError, scrubbedEnv } from '../lib/runner.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -63,6 +63,31 @@ await test('scrubbed env drops secrets', async () => {
   const result = await runner.run({ world, wsId: 'w', argv: ['node', '-e', "process.stdout.write(String(process.env.MY_SECRET_TOKEN) + '|' + String(process.env.PATH !== undefined))"], cwd: '/' })
   assert.equal(result.stdout.startsWith('undefined|true'), true)
   delete process.env.MY_SECRET_TOKEN
+})
+
+await test('the host environment is an allowlist, not a denylist', async () => {
+  // A credential does not have to be named KEY/TOKEN/SECRET to be a secret;
+  // anything outside the allowlist must be denied by omission.
+  process.env.DSH_TEST_LEAK = 'leak'
+  try {
+    const result = await runner.run({ world, wsId: 'w', argv: ['node', '-e', "process.stdout.write(String(process.env.DSH_TEST_LEAK))"], cwd: '/' })
+    assert.equal(result.stdout, 'undefined')
+    assert.equal(scrubbedEnv({ PATH: 'p', DSH_TEST_LEAK: 'x' }).DSH_TEST_LEAK, undefined)
+    assert.equal(scrubbedEnv({ PATH: 'p', DSH_ALLOWED_X: 'ok' }, ['DSH_ALLOWED_X']).DSH_ALLOWED_X, 'ok')
+  } finally {
+    delete process.env.DSH_TEST_LEAK
+  }
+})
+
+await test('a per-run extraEnv entry is the explicit way in', async () => {
+  const result = await runner.run({
+    world,
+    wsId: 'w',
+    argv: ['node', '-e', "process.stdout.write(String(process.env.DSH_EXTRA_X))"],
+    cwd: '/',
+    extraEnv: { DSH_EXTRA_X: 'injected' },
+  })
+  assert.equal(result.stdout, 'injected')
 })
 await test('audit records the run', async () => {
   assert.ok(notes.some(n => n.kind === 'runner-run'))

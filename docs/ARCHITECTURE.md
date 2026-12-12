@@ -32,7 +32,9 @@
 | `lib/overlay.js`| 写层：文件 + 墓碑 + 指纹 |`Overlay` |
 | `lib/store.js`| workspaces.json 原子读写 |`Store` `normalizeTable` |
 | `lib/tool-schema.js`| 工具注册前的 `parameters` 形状断言（object root） |`assertObjectParameters` |
-| `lib/runner.js`| 受控子进程（白名单、超时、回收） |`Runner` |
+| `lib/shell.js`| 虚拟 shell：引号/变量/管道/重定向/内建命令，未知命令交给 runner |`VirtualShell` |
+| `lib/runner.js`| 受控子进程（白名单、超时、回收、env allowlist） |`Runner` `scrubbedEnv` |
+| `plugin/shell.js`| **替换`ctx.shell`**：bash/pwsh 命令进工作区；PTC 的 subprocess 不动（§14.2） |`WorkspaceShell` |
 | `lib/audit.js`| JSONL 审计 |`AuditLog` |
 | `plugin/fs.js`| **替换`ctx.fs`**：解析 + 守卫 + 进程路径映射 | `WorkspaceFileSystem` |
 | `plugin/routes.js`| 客户端用的 HTTP 路由 + 对账 |`apply()` |
@@ -296,14 +298,14 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
 | `test/run.mjs` | 31 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
-| `test/shell.mjs` | 11 | 虚拟 shell（未启用，保留） |
-| `test/runner.mjs` | 7 | 受控 runner（回收、超时、环境清洗、审计） |
-| `test/smoke.mjs` | 19 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 |
+| `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
+| `test/runner.mjs` | 9 | 受控 runner（回收、超时、env allowlist、stdin、审计） |
+| `test/smoke.mjs` | 24 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器**（内建、runner、env、句柄） |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **131** | 无框架，纯 `node:assert` |
+| 合计 | **139** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；
@@ -338,12 +340,29 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
 
 | 缺口 | 细节 |
 | --- | --- |
-| bash / pwsh / run_code 是宿主 | PTC 运行时靠它们起 worker，替换会让 `run_code` 直接不可用 |
+| `run_code`（PTC）是宿主 | bash/pwsh 已走 `ctx.shell`（§14.3）；PTC 通过 `ctx.subprocess` 起 worker，插件刻意不接管，审计标 `unconfined`，README 明示 |
 | runner 未沙箱 | 白名单 + 超时 + 审计，但子进程能写 scratch 之外 |
 | session_search 只覆盖锚点根 | 底层只能按 cwd 精确过滤 |
 | 子代理继承父会话身份 | 会话身份 = session cwd（§8） |
 | 锚点/overlay 不自动回收 | prune 只删表行，磁盘目录留着 |
 | 仅 Windows 验证 | 大小写、盘符、junction；POSIX 未测 |
+
+### 14.3 命令执行的边界（P0-1 / P0-2）
+
+- **接管的是 `ctx.shell`，不是 `ctx.subprocess`。** 托管块停用 stock 的
+  `bash-sandbox` / `pwsh-sandbox`（它们才是 `ctx.shell` 的提供者）与 `tool-pwsh`，
+  插入 `workspace-vfs-shell`；`tool-bash` 在 Windows 上也打开（工作区 shell 自带命令语言，
+  不依赖真正的 bash 二进制）。
+- **为什么停用 `tool-pwsh`**：工作区 shell 是 POSIX 命令语言（引号/变量/管道/重定向/内建），
+  PowerShell 语法跑不了；保留该工具只会让模型拿到一个假的能力。代价是 Windows 上命令语法从
+  PowerShell 变成 bash-like。
+- **env 是 allowlist**：runner 只传 `KEEP_ENV`（PATH/SystemRoot/TEMP/…）加显式
+  `envAllow`/`extraEnv`；宿主里的其余变量**默认不继承**（旧实现是"名字不像密钥就继承"的黑名单，
+  会漏掉 `GH_PAT` 这类命名）。
+- **还没有 OS 沙箱**：runner 在 scratch 里跑、只回写 overlay，但内核不拦越界写；
+  每次运行审计 `unconfined: true`，P1 接 Job object/ACL。
+- **PTC 不受影响**：`run_code` 经 `ctx.subprocess` 起 worker，仍是宿主进程；每次运行按
+  trusted-code 处理，README 明示。
 
 ---
 

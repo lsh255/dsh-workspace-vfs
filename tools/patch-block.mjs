@@ -62,6 +62,22 @@ export function absent(profileDir, rel) {
 }
 
 /**
+ * The `tool-bash` override: enabled wherever the workspace shell is installed,
+ * Windows included (the base composition disables that tool there for lack of a
+ * bash binary, but the workspace shell is its own command language). Without
+ * the package the row keeps the platform default.
+ *
+ * @param {string} profileDir absolute profile directory.
+ * @returns {string} the YAML scalar, including its `!!js` tag.
+ */
+export function bashToolDisabled(profileDir) {
+  const target = probePath(profileDir, 'plugin/shell.js')
+  if (target.includes("'")) throw new Error('profile path contains a single quote: ' + target)
+  return "!!js 'process.platform === \"win32\" && !process.getBuiltinModule(\"node:fs\").existsSync("
+    + JSON.stringify(target) + ")'"
+}
+
+/**
  * Render the managed block for one profile.
  * @param {string} profileDir absolute profile directory.
  * @returns {string} the block, without a trailing newline.
@@ -70,6 +86,7 @@ export function buildBlock(profileDir) {
   const pkg = present(profileDir, 'package.json')
   const search = present(profileDir, 'plugin/tools-search.js')
   const session = present(profileDir, 'plugin/tools-session.js')
+  const shell = present(profileDir, 'plugin/shell.js')
   const gone = absent(profileDir, 'package.json')
   return [
     BEGIN,
@@ -78,14 +95,31 @@ export function buildBlock(profileDir) {
     '# prunes node_modules packages the manifest does not declare, and an',
     '# ungated disable would leave DSH without ctx.fs when that happens.',
     '',
-    '# Stage 1: virtual filesystem. The shell, subprocess, pwsh and the tool',
-    '# executor stay stock: the PTC tool runtime spawns its worker through them.',
+    '# Stage 1: virtual filesystem. The shell providers step aside here (Stage',
+    '# 1b); subprocess stays stock because the PTC tool runtime spawns its worker',
+    '# through it.',
     '- id: fs-sandbox',
     '  disabled: ' + pkg,
     '- id: spill-local',
     '  disabled: ' + pkg,
     '- id: tool-fs-search',
     '  disabled: ' + search,
+    '',
+    '# Stage 1b: command execution. The bash/pwsh tools keep their rows and call',
+    '# this ctx.shell, which runs commands against the workspace world. The stock',
+    '# sandbox executors (the actual ctx.shell providers) step aside. tool-pwsh',
+    '# is disabled because the workspace shell speaks a POSIX command language,',
+    '# not PowerShell; tool-bash is enabled on Windows too for the same reason.',
+    '# run_code keeps the stock subprocess seam: PTC boots its worker through it,',
+    '# so that path stays on the host and is audited as unconfined.',
+    '- id: bash-sandbox',
+    '  disabled: ' + shell,
+    '- id: pwsh-sandbox',
+    '  disabled: ' + shell,
+    '- id: tool-pwsh',
+    '  disabled: ' + shell,
+    '- id: tool-bash',
+    '  disabled: ' + bashToolDisabled(profileDir),
     '',
     '# Stage 2: session history follows the same grant matrix. The stock tools',
     '# authorize a target by exact cwd equality, so a parent workspace could',
@@ -112,6 +146,9 @@ export function buildBlock(profileDir) {
     '          maxFiles: 20000',
     '    - id: workspace-vfs-fs',
     '      name: ' + PACKAGE + '/fs',
+    '      disabled: ' + gone,
+    '    - id: workspace-vfs-shell',
+    '      name: ' + PACKAGE + '/shell',
     '      disabled: ' + gone,
     '    - id: workspace-vfs-spill',
     '      name: ' + PACKAGE + '/spill',

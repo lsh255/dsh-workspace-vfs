@@ -1,10 +1,23 @@
 /**
- * ctx.shell over the workspace world.
+ * `ctx.shell` over the workspace world.
  *
- * Builtins run in-process against the overlay; anything on the runner
- * allowlist runs in the controlled runner; anything else reports command not
- * found. The seam is foreground-only: every call completes before execute
- * returns, which is the bash tool's default shape.
+ * bash/pwsh commands resolve through the same seam as files: builtins run
+ * in-process against the world's overlay, anything on the runner allowlist
+ * runs in the controlled runner (scratch directory, scrubbed environment,
+ * changes written back to the overlay only), and anything else reports
+ * command not found.
+ *
+ * This provider deliberately stays **foreground-shaped**: the command runs to
+ * completion before `execute` resolves and the handle is already settled, so
+ * the background path of the tools degrades to "finished immediately" rather
+ * than pretending to stream. The handle still carries an incremental
+ * `readOutput` cursor, `observed` offset readers, and `result()`, because the
+ * job surface reads those on both paths.
+ *
+ * The environment is a policy, not an inheritance: the runner starts from
+ * `scrubbedEnv()` (a short allowlist of host variables, no secrets) and merges
+ * only the request's explicit `env` and the harness-owned `dshEnv`. Builtins
+ * see the same merge.
  *
  * @module dsh-workspace-vfs/plugin/shell
  */
@@ -15,26 +28,54 @@ import { RunnerError } from '../lib/runner.js'
 const DEFAULT_TIMEOUT = 120000
 const MAX_TIMEOUT = 600000
 const DEFAULT_STDOUT = 200000
+const STDERR_CAP = 64000
 
+/**
+ * Truncate one captured stream, keeping its tail.
+ * @param {string} text captured text.
+ * @param {number} cap maximum bytes.
+ * @returns {{text: string, truncated: boolean}} the collected output.
+ */
 function collected(text, cap) {
   const buffer = Buffer.from(text, 'utf8')
   if (buffer.length <= cap) return { text, truncated: false }
   return { text: buffer.subarray(buffer.length - cap).toString('utf8'), truncated: true }
 }
 
+/**
+ * A non-consuming offset reader over one captured stream.
+ * @param {string} text captured text.
+ * @returns {{readFrom: (fromByte: number) => {text: string, nextOffset: number, lossy: boolean}}} the reader.
+ */
 function offsetReader(text) {
   let sent = false
   return {
     readFrom(fromByte) {
       if (sent) return { text: '', nextOffset: Buffer.byteLength(text, 'utf8'), lossy: false }
       sent = true
-      const bytes = Buffer.from(text, 'utf8')
-      return { text, nextOffset: bytes.length, lossy: false }
+      return { text, nextOffset: Buffer.byteLength(text, 'utf8'), lossy: false }
     },
   }
 }
 
-/** The ctx.shell provider. */
+/**
+ * The environment one command runs with: the request's ordinary entries first,
+ * then the harness-owned DSH_* snapshot (so a caller cannot displace a managed
+ * fact). Undefined values are dropped.
+ * @param {Record<string, string> | undefined} env caller entries.
+ * @param {Record<string, string> | undefined} dshEnv managed entries.
+ * @returns {Record<string, string>} the merged environment.
+ */
+function mergedEnv(env, dshEnv) {
+  const out = {}
+  for (const source of [env, dshEnv]) {
+    if (source === undefined || source === null) continue
+    for (const [key, value] of Object.entries(source)) if (typeof value === 'string') out[key] = value
+  }
+  return out
+}
+
+/** The `ctx.shell` provider. */
 export class WorkspaceShell {
   /**
    * @param {any} ctx host context.
@@ -46,7 +87,16 @@ export class WorkspaceShell {
     this.defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT
     this.maxTimeoutMs = config.maxTimeoutMs ?? MAX_TIMEOUT
     this.stdoutMaxBytes = config.stdoutMaxBytes ?? DEFAULT_STDOUT
-    this.shellCache = new Map()
+  }
+
+  /**
+   * The sandbox mode this executor applies by default. `undefined` is honest:
+   * commands run in the controlled runner (scratch + scrubbed env) but are not
+   * confined by an OS sandbox yet, and the audit records `unconfined: true`.
+   * @returns {undefined} no default sandbox mode.
+   */
+  get sandboxMode() {
+    return undefined
   }
 
   /** The workspace service, ready. */
@@ -68,7 +118,7 @@ export class WorkspaceShell {
       command: request.command,
       workdir: request.workdir ?? this.workdir,
       timeoutMs,
-      onExpiry: 'kill',
+      onExpiry: request.onExpiry ?? 'kill',
       stdoutMaxBytes: request.stdoutMaxBytes ?? this.stdoutMaxBytes,
       signal: request.signal,
       stdin: request.stdin,
@@ -79,29 +129,34 @@ export class WorkspaceShell {
   }
 
   /**
-   * Run one command and return a completed handle.
+   * Run one command and return a settled foreground handle.
    * @param {any} spec resolved spec.
    * @returns {Promise<any>} the execution handle.
    */
   async execute(spec) {
     const svc = await this.service()
     const owner = spec.workdir === '' ? undefined : await svc.workspaceForPath(spec.workdir)
+    const env = mergedEnv(spec.env, spec.dshEnv)
     const started = Date.now()
     let stdout = ''
     let stderr = ''
     let exitCode = 0
     let timedOut = false
-    if (owner === undefined) {
+    let aborted = false
+    let unconfined = false
+    if (owner === undefined || owner === null) {
       stderr = 'bash: no workspace owns the working directory: ' + String(spec.workdir) + '\n'
       exitCode = 2
     } else {
       const world = await svc.worldFor(owner.wsId)
       const shell = new VirtualShell(world, { runnerBinaries: svc.runner.binaries })
-      const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env: spec.env })
+      const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env })
       stdout += result.stdout
       stderr += result.stderr
       exitCode = result.exitCode
       if (result.unknown !== undefined && result.unknown !== null) {
+        // `onExpiry: 'none'` arms no timer: the caller bounds its own wait.
+        const timeoutMs = spec.onExpiry === 'none' ? 0 : spec.timeoutMs
         try {
           const outcome = await svc.runner.run({
             world,
@@ -109,13 +164,15 @@ export class WorkspaceShell {
             argv: result.unknown,
             cwd: owner.vpath,
             signal: spec.signal,
-            timeoutMs: spec.timeoutMs,
-            extraEnv: spec.env,
+            timeoutMs,
+            extraEnv: env,
+            stdin: spec.stdin,
           })
           stdout += outcome.stdout
           stderr += outcome.stderr
           exitCode = outcome.exitCode
           timedOut = outcome.timedOut === true
+          unconfined = outcome.unconfined === true
         } catch (error) {
           if (error instanceof RunnerError && error.code === 'ENOTALLOWED') {
             stderr += result.unknown[0] + ': command not found\n'
@@ -127,24 +184,36 @@ export class WorkspaceShell {
         }
       }
     }
+    aborted = timedOut !== true && spec.signal !== undefined && spec.signal.aborted === true
+    if (aborted) exitCode = 130
     const elapsed = Date.now() - started
     const out = collected(stdout, spec.stdoutMaxBytes)
-    const err = collected(stderr, 64000)
+    const err = collected(stderr, STDERR_CAP)
     const runResult = {
       exitCode,
       signal: null,
       timedOut,
-      aborted: false,
+      aborted,
       timeoutMs: spec.timeoutMs,
       stdout: out,
       stderr: err,
     }
+    // A background reader drains this cursor once; the foreground reader uses
+    // result(). stderr is marked so a combined delta stays parseable.
+    const combinedText = stdout + (stderr === '' ? '' : '\n[stderr]\n' + stderr)
+    let cursor = 0
     const handle = {
       status: 'completed',
       exitCode,
       signal: null,
       done: Promise.resolve(),
-      readOutput() { return { delta: '', lossy: false } },
+      elapsedMs: elapsed,
+      unconfined,
+      readOutput() {
+        const delta = combinedText.slice(cursor)
+        cursor = combinedText.length
+        return { delta, lossy: false }
+      },
       observed: { stdout: offsetReader(out.text), stderr: offsetReader(err.text) },
       kill() { return false },
       result: async () => runResult,
@@ -158,11 +227,17 @@ export const inject = ['workspaceVfs']
 
 /**
  * Publish the provider as ctx.shell.
+ *
+ * The stock `pwsh-sandbox` (Windows) / `bash-sandbox` (POSIX) rows are disabled
+ * by the managed block while this file exists; providing `shell` without that
+ * would be a duplicate-service error.
+ *
  * @param {any} ctx host context.
  * @param {any} [config] provider config.
  * @returns {void}
  */
 export function apply(ctx, config = {}) {
-  if (typeof ctx.provide === 'function') ctx.provide('shell', new WorkspaceShell(ctx, config))
-  else ctx.reflect.provide('shell', new WorkspaceShell(ctx, config))
+  const provider = new WorkspaceShell(ctx, config)
+  if (typeof ctx.provide === 'function') ctx.provide('shell', provider)
+  else ctx.reflect.provide('shell', provider)
 }

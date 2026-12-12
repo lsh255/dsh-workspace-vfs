@@ -72,7 +72,7 @@ Mirage 的 `typescript/packages/dsh` 是一层很薄的适配器，把 `mirage-c
 
 | 缝 | 接管 | 说明 |
 | --- | --- | --- |
-| `ctx.shell` | ✅ **接管**（P0-1） | bash/pwsh 进入工作区：cwd 映射、env allowlist、scratch 物化、结果回写 overlay、超时/回收、审计 |
+| `ctx.shell` | ✅ **已接管**（P0-1，2026-12-12） | bash/pwsh 进入工作区：cwd 映射、env allowlist、scratch 物化、结果回写 overlay、超时/回收、审计；`tool-pwsh` 停用（POSIX 命令语言），`tool-bash` 在 Windows 也打开 |
 | `ctx.subprocess` | ❌ **不接管** | PTC（`run_code`）通过它起 worker；接管会破坏 PTC。保持宿主，但**每条记录标 `unconfined: true`**，README 明示（见 §8） |
 | `ctx.fs` | ✅ 已接管 | 文件读写/目录/通配/搜索 |
 | `spill` | ✅ 已接管 | 大结果落进工作区 |
@@ -130,9 +130,9 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | 缝 | 谁接管 | 现状 | 目标 |
 | --- | --- | --- | --- |
 | 文件读写/目录/搜索 | World + `ctx.fs` | ✅ | `passthrough` 显式化 |
-| bash / pwsh | Execution（shell） | ◐ 半成品未接线 | P0-1 接线 |
+| bash / pwsh | Execution（shell） | ✅ P0-1 接线（无 OS 沙箱，审计 unconfined） | P1 沙箱 |
 | run_code（PTC） | **不接管** | ❌ 宿主 | 审计 + UI 标 `unconfined`，README 写明 |
-| 环境变量 / 凭据 | Execution（env 策略） | ❌ 继承宿主 | P0-2 env allowlist |
+| 环境变量 / 凭据 | Execution（env 策略） | ✅ P0-2：runner 只传 allowlist + 显式 env | 保持 |
 | 会话/消息 | Policy（读矩阵） | ◐ 只读授权 | 保持，不扩 |
 | 溢出结果 | World（spill） | ✅ | 保持 |
 | 网络（web/MCP） | 不在本插件 | ❌ | **非目标**：由 DSH 侧策略负责，这里只声明 |
@@ -157,8 +157,8 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 
 | ID | 任务 | 涉及 | 验收 |
 | --- | --- | --- | --- |
-| **P0-1** | **shell 接线**：`workspace-vfs-shell` 进托管块；bash/pwsh 走工作区执行器（cwd 映射、scratch 物化、结果回写 overlay、超时/回收、审计） | `plugin/shell.js`、`lib/runner.js`、`tools/patch-block.mjs`、托管块 | 在子工作区执行 `cat`/`echo` 只看到本世界；磁盘不出现 scratch 残留；审计有记录；PTC（run_code）保持宿主且标 `unconfined` |
-| **P0-2** | **env 策略**：执行器默认只传安全变量；`KEY/TOKEN/SECRET/...` 过滤；工作区/挂载 config 可显式注入 | `lib/runner.js`、`plugin/shell.js`、配置 schema | 子进程 `env` 里看不到宿主 API key；显式注入的变量可见 |
+| **P0-1 ✅** | **shell 接线**（2026-12-12 完成）：`workspace-vfs-shell` 进托管块；停用 stock `bash-sandbox`/`pwsh-sandbox`/`tool-pwsh`，Windows 上打开 `tool-bash`；bash 走工作区执行器 | `plugin/shell.js`、`lib/runner.js`、`tools/patch-block.mjs` | `test/smoke.mjs` 的 shell executor 用例；重建托管块后 `bash` 在子工作区只看到本世界；PTC 保持宿主 |
+| **P0-2 ✅** | **env 策略**（2026-12-12 完成）：runner 从黑名单改为 **allowlist**（`KEEP_ENV` + 部署 `envAllow` + 每次请求 `extraEnv`）；宿主其余变量默认不继承 | `lib/runner.js`、`plugin/shell.js`、`index.js` | `test/runner.mjs`：名字不含 KEY/TOKEN 的宿主变量也不继承；显式注入可见 |
 | **P0-3** | **工作区策略基线**：命令 `deny/allow` 子集、路径 `hide`（隐藏即不存在）、挂载 mode 收窄；与 DSH preset 取交集 | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js` | 策略只能收窄：给 `deny: [rm]` 后 `rm` 在该工作区被拒；`hide` 路径 `stat` 返回不存在；DSH preset 拒绝时工作区策略不能放行 |
 | **P0-4** | **passthrough 显式化**：`host:true` → `kind: 'passthrough'`；UI 标注；行为与虚拟工作区在同一张表里可区分 | `index.js`、`client.js`、`routes.js` | `/state` 明确标 kind；UI 有标识；旧数据迁移兼容 |
 | **P0-5** | **文档与审计**：README 写明 PTC/unconfined 缺口；审计字段补齐（unconfined、policy deny、hide 命中） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；审计可按工作区查询 |

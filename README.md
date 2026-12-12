@@ -17,7 +17,9 @@ document, not a directory the agent can walk freely.
 | `listDir` / `stat` / 目录浏览 | ✅ 完全隔离 | 未授权 = 不存在（`no such file`），不是拒绝 |
 | 会话历史（`session_search` 等 5 个工具） | ✅ 隔离 | 与文件用同一张矩阵（见下文「Session history」） |
 | `glob` / `grep` | ✅ 完全隔离 | 本插件的虚拟实现，按 agent scope 注册，遮蔽 preset 的宿主 ripgrep |
-| `bash` / `pwsh` / `run_code` | ❌ 宿主 | 刻意保留，见「Honest limits」 |
+| `bash`（Windows 上也是它跑命令） | ✅ 隔离（尚无 OS 沙箱） | 走 `ctx.shell` → 工作区 world：内建命令 + 受控 runner（scratch、env allowlist、只回写 overlay）；沙箱落地前审计标 `unconfined` |
+| `pwsh` | ⚠️ 不再提供 | 工作区 shell 是 POSIX 命令语言，`tool-pwsh` 由托管块停用（见「Honest limits」） |
+| `run_code` | ❌ 宿主 | PTC 走 `ctx.subprocess`，刻意不接管，审计标 `unconfined` |
 
 ### `glob` / `grep` 为什么能隔离
 
@@ -35,7 +37,7 @@ agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同�
 - 返回**世界内相对路径**，而不是宿主绝对路径（宿主路径喂不回 `ctx.fs`）；
 - `path: '..'` 之类的越界会夹到世界根，不会跑到锚点外面。
 
-`bash`/`pwsh`/`run_code` 仍是宿主进程，见「Honest limits」。
+`bash`/`pwsh` 已走工作区执行器（无 OS 沙箱时审计标 `unconfined`）；`run_code`（PTC）仍是宿主，见「Honest limits」。
 
 ## What it does
 
@@ -324,11 +326,15 @@ every host-side module.
   paths outside its workspace. Every such run is audited with
   `unconfined: true` and the UI warns about it. **Treat `run_code` as a
   trusted-code path; do not give it to an agent that must be confined.**
-* The shell seam is still **stock in the current build** (the
-  `workspace-vfs-shell` row is not wired yet), so `bash`/`pwsh` also run on the
-  host until that change lands. The target boundary — shell taken over,
-  `subprocess` left alone, environment allowlisted — is defined in
-  [docs/ABSTRACTION.md](docs/ABSTRACTION.md).
+* **The shell seam is taken over; `pwsh` is not.** The managed block disables the
+  stock `bash-sandbox`/`pwsh-sandbox` executors and `tool-pwsh`, and enables
+  `tool-bash` on Windows too. Commands run through the workspace shell: a POSIX
+  command language (builtins over the overlay) plus allowlisted binaries in the
+  controlled runner (scratch directory, environment allowlist, writes back to the
+  overlay only). **PowerShell syntax is not supported — that tool goes away.**
+* **No OS sandbox yet.** The runner is unconfined by the kernel: a child process
+  can write outside its scratch directory. Every run is audited with
+  `unconfined: true`; Windows Job object/ACL confinement is the next step.
 * The runner is **unconfined** without a sandbox: a child process can write
   outside its scratch directory. Every run is audited with `unconfined: true`
   and the UI warns about it.
@@ -349,13 +355,14 @@ every host-side module.
 
 ## Tests
 
-131 assertions, no framework:
+139 assertions, no framework:
 
 ```sh
-node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain
-node test/shell.mjs     # virtual shell
-node test/runner.mjs    # controlled runner
-node test/smoke.mjs     # service + ctx.fs integration, access enforcement
+node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,
+                        # managed block (shell takeover rows)
+node test/shell.mjs     # the virtual shell's command language
+node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist
+node test/smoke.mjs     # service + ctx.fs and ctx.shell integration, access enforcement
 node test/session.mjs   # session-access policy, plugin shape, and every
                         # tool's execute() against the real result shapes
 node test/search.mjs    # glob/grep: per-agent scope registration and execute()
