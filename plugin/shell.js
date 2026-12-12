@@ -93,12 +93,19 @@ export class WorkspaceShell {
 
   /**
    * The sandbox mode this executor applies by default. `undefined` is honest:
-   * commands run in the controlled runner (scratch + scrubbed env) but are not
-   * confined by an OS sandbox yet, and the audit records `unconfined: true`.
-   * @returns {undefined} no default sandbox mode.
+   * without a host sandbox provider commands run in the controlled runner
+   * (scratch + scrubbed env) but are not confined by the OS, and the audit
+   * records `unconfined: true`. When a provider exists, the mode comes from the
+   * DSH permission preset so an escalated call can widen it per request.
+   * @returns {'read-only' | 'workspace-write' | 'danger-full-access' | undefined} the default mode.
    */
   get sandboxMode() {
-    return undefined
+    const sandbox = typeof this.ctx?.get === 'function' ? this.ctx.get('sandbox') : undefined
+    if (sandbox === undefined || sandbox === null || typeof sandbox.confine !== 'function') return undefined
+    const policy = this.ctx.get('sandboxPolicy')
+    const mode = policy === undefined || policy === null ? undefined : policy.defaultMode
+    if (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access') return mode
+    return 'workspace-write'
   }
 
   /** The workspace service, ready. */
@@ -127,6 +134,7 @@ export class WorkspaceShell {
       env: request.env,
       dshEnv: request.dshEnv,
       sandboxPolicy: request.sandboxPolicy,
+      sessionId: request.sessionId,
     }
   }
 
@@ -146,6 +154,7 @@ export class WorkspaceShell {
     let timedOut = false
     let aborted = false
     let unconfined = false
+    let sandbox
     if (owner === undefined || owner === null) {
       stderr = 'bash: no workspace owns the working directory: ' + String(spec.workdir) + '\n'
       exitCode = 2
@@ -193,12 +202,19 @@ export class WorkspaceShell {
               timeoutMs,
               extraEnv: env,
               stdin: spec.stdin,
+              // An escalated call (`danger-full-access`) is the caller's
+              // approved widening; plain calls inherit the default mode.
+              sandboxMode: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null ? spec.sandboxPolicy.mode : undefined,
+              sessionId: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null && typeof spec.sandboxPolicy.sessionId === 'string'
+                ? spec.sandboxPolicy.sessionId
+                : spec.sessionId,
             })
             stdout += outcome.stdout
             stderr += outcome.stderr
             exitCode = outcome.exitCode
             timedOut = outcome.timedOut === true
             unconfined = outcome.unconfined === true
+            sandbox = outcome.sandbox
           } catch (error) {
             if (error instanceof RunnerError && error.code === 'ENOTALLOWED') {
               stderr += result.unknown[0] + ': command not found\n'
@@ -224,6 +240,7 @@ export class WorkspaceShell {
       timeoutMs: spec.timeoutMs,
       stdout: out,
       stderr: err,
+      ...(sandbox === undefined ? {} : { sandbox }),
     }
     // A background reader drains this cursor once; the foreground reader uses
     // result(). stderr is marked so a combined delta stays parseable.

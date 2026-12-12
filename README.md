@@ -17,7 +17,7 @@ document, not a directory the agent can walk freely.
 | `listDir` / `stat` / 目录浏览 | ✅ 完全隔离 | 未授权 = 不存在（`no such file`），不是拒绝 |
 | 会话历史（`session_search` 等 5 个工具） | ✅ 隔离 | 与文件用同一张矩阵（见下文「Session history」） |
 | `glob` / `grep` | ✅ 完全隔离 | 本插件的虚拟实现，按 agent scope 注册，遮蔽 preset 的宿主 ripgrep |
-| `bash`（Windows 上也是它跑命令） | ✅ 隔离（尚无 OS 沙箱） | 走 `ctx.shell` → 工作区 world：内建命令 + 受控 runner（scratch、env allowlist、只回写 overlay）；沙箱落地前审计标 `unconfined` |
+| `bash`（Windows 上也是它跑命令） | ✅ 隔离（Windows ACL 受限令牌） | 走 `ctx.shell` → 工作区 world：内建命令 + 受控 runner（scratch、env allowlist、只回写 overlay）；有 `ctx.sandbox` 时子进程只能写 scratch/私有临时目录，越界写被拒；审计带 `sandbox` |
 | `pwsh` | ⚠️ 不再提供 | 工作区 shell 是 POSIX 命令语言，`tool-pwsh` 由托管块停用（见「Honest limits」） |
 | `run_code` | ❌ 宿主 | PTC 走 `ctx.subprocess`，刻意不接管，审计标 `unconfined` |
 | 命令与路径策略（工作区） | ✅ 强制 | 工作区策略：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob）；只能收窄 DSH 上限，子工作区继承且只能更窄 |
@@ -39,7 +39,7 @@ agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同�
 - 返回**世界内相对路径**，而不是宿主绝对路径（宿主路径喂不回 `ctx.fs`）；
 - `path: '..'` 之类的越界会夹到世界根，不会跑到锚点外面。
 
-`bash`/`pwsh` 已走工作区执行器（无 OS 沙箱时审计标 `unconfined`）；`run_code`（PTC）仍是宿主，见「Honest limits」。
+`bash`/`pwsh` 已走工作区执行器（有 `ctx.sandbox` 时受限、没有时审计标 `unconfined`）；`run_code`（PTC）仍是宿主，见「Honest limits」。
 
 ### 工作区策略（命令与路径）
 
@@ -344,12 +344,17 @@ every host-side module.
   command language (builtins over the overlay) plus allowlisted binaries in the
   controlled runner (scratch directory, environment allowlist, writes back to the
   overlay only). **PowerShell syntax is not supported — that tool goes away.**
-* **No OS sandbox yet.** The runner is unconfined by the kernel: a child process
-  can write outside its scratch directory. Every run is audited with
-  `unconfined: true`; Windows Job object/ACL confinement is the next step.
-* The runner is **unconfined** without a sandbox: a child process can write
-  outside its scratch directory. Every run is audited with `unconfined: true`
-  and the UI warns about it.
+* **The sandbox is delegated to DSH's `ctx.sandbox` (Windows: the windows-acl
+  restricted-token runner).** Commands run with a write SID granted only on the
+  scratch work directory and a private temp dir, so a write outside it is denied
+  by the OS; the mode follows the DSH permission preset (`workspace-write` by
+  default), and an approved `danger-full-access` call runs unconfined. The audit
+  record carries `sandbox: {mode, enforcement, confined}`. Enforcement is
+  **partial** (network and other AppContainer ACLs are outside this vocabulary),
+  there is **no Job object** (the process tree is killed with `taskkill /T`), and
+  Linux/other sandbox backends are not wired. When no provider is available the
+  run honestly falls back to `unconfined: true`; `requireSandbox` makes it fail
+  closed instead.
 * The package is installed as a `link:` to the source directory. Move or delete
   that directory and the plugin deactivates itself (the gates in the block turn
   it off); re-run `INSTALL.cmd` from the new location to bring it back.
@@ -367,14 +372,16 @@ every host-side module.
 
 ## Tests
 
-157 assertions, no framework:
+162 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,
                         # managed block (shell takeover rows)
 node test/shell.mjs     # the virtual shell's command language
-node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist
-node test/smoke.mjs     # service + ctx.fs/ctx.shell integration, policy, access
+node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist,
+                        # sandbox wrapper (confined / fallback / fail-closed)
+node test/smoke.mjs     # service + ctx.fs/ctx.shell integration, policy, access,
+                        # sandbox mode advertisement
 node test/policy.mjs    # policy matching, hidden paths, inheritance, impact
 node test/session.mjs   # session-access policy, plugin shape, and every
                         # tool's execute() against the real result shapes

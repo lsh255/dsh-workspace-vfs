@@ -89,6 +89,82 @@ await test('a per-run extraEnv entry is the explicit way in', async () => {
   })
   assert.equal(result.stdout, 'injected')
 })
+
+await test('a sandbox wrapper replaces the argv and the run is audited as confined', async () => {
+  const calls = []
+  const records = []
+  const contained = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async (argv, policy) => {
+      calls.push({ argv, policy })
+      // A stand-in for the ACL restricted-token runner: a new program that
+      // proves the wrapper replaced the original argv.
+      return {
+        argv: [process.execPath, '-e', 'process.stdout.write("wrapped")', ...argv],
+        enforcement: 'partial',
+        denialSignatures: ['access is denied'],
+        runnerFailureRules: [],
+      }
+    },
+    audit: { log: async record => { records.push(record) } },
+  })
+  const result = await contained.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout, 'wrapped')
+  assert.equal(result.unconfined, false)
+  assert.equal(result.sandbox.confined, true)
+  assert.equal(result.sandbox.enforcement, 'partial')
+  assert.deepEqual(calls[0].argv, ['node', '--version'])
+  assert.equal(calls[0].policy.mode, 'workspace-write')
+  assert.ok(calls[0].policy.workspaceRoot.includes('run-'), 'the scratch work dir is the writable root')
+  assert.ok(records.some(record => record.kind === 'runner-run' && record.sandbox !== undefined && record.sandbox.confined === true))
+})
+
+await test('an unavailable sandbox falls back to an unconfined run and says so', async () => {
+  const records = []
+  const broken = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async () => { throw new Error('runner cannot start') },
+    audit: { log: async record => { records.push(record) } },
+  })
+  const result = await broken.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.unconfined, true)
+  assert.equal(result.sandbox.confined, false)
+  assert.ok(records.some(record => record.kind === 'sandbox-unavailable'))
+})
+
+await test('requireSandbox fails closed instead of running unconfined', async () => {
+  const strict = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async () => { throw new Error('runner cannot start') },
+    requireSandbox: true,
+  })
+  let caught
+  try { await strict.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/' }) } catch (error) { caught = error }
+  assert.ok(caught, 'a required sandbox must reject the run')
+  assert.equal(caught.code, 'SANDBOX_UNAVAILABLE')
+})
+
+await test('danger-full-access skips the wrapper by design', async () => {
+  let calls = 0
+  const open = new Runner({
+    pluginRoot,
+    binaries: ['node'],
+    timeoutMs: 10000,
+    confine: async () => { calls++; return undefined },
+  })
+  const result = await open.run({ world, wsId: 'w', argv: ['node', '--version'], cwd: '/', sandboxMode: 'danger-full-access' })
+  assert.equal(result.exitCode, 0)
+  assert.equal(calls, 0)
+  assert.equal(result.unconfined, true)
+})
 await test('audit records the run', async () => {
   assert.ok(notes.some(n => n.kind === 'runner-run'))
   assert.ok(notes.some(n => n.unconfined === true))

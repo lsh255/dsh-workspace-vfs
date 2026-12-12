@@ -76,7 +76,7 @@ Mirage 的 `typescript/packages/dsh` 是一层很薄的适配器，把 `mirage-c
 | `ctx.subprocess` | ❌ **不接管** | PTC（`run_code`）通过它起 worker；接管会破坏 PTC。保持宿主，但**每条记录标 `unconfined: true`**，README 明示（见 §8） |
 | `ctx.fs` | ✅ 已接管 | 文件读写/目录/通配/搜索 |
 | `spill` | ✅ 已接管 | 大结果落进工作区 |
-| 沙箱 | ◐ P1 | Windows：Job object + restricted token + ACL；Linux：namespace + cgroup |
+| 沙箱 | ✅ Windows（P1-1，借 DSH `ctx.sandbox`：restricted token + ACL）；Linux 未做 | Windows 用 DSH 的 windows-acl runner；Job object 未接（进程树用 `taskkill /T`）；Linux namespace/cgroup 待做 |
 
 **已有半成品**：`plugin/shell.js`（虚拟 shell：内建命令走 overlay、白名单二进制走 runner）、`lib/runner.js`（scratch 物化、`scrubbedEnv` 只保留安全变量、只回写 overlay、`unconfined` 审计）。**缺的是接线**（托管块没有 `workspace-vfs-shell` 行）。
 
@@ -133,7 +133,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | 缝 | 谁接管 | 现状 | 目标 |
 | --- | --- | --- | --- |
 | 文件读写/目录/搜索 | World + `ctx.fs` | ✅ | `passthrough` 显式化 |
-| bash / pwsh | Execution（shell） | ✅ P0-1 接线（无 OS 沙箱，审计 unconfined） | P1 沙箱 |
+| bash / pwsh | Execution（shell） | ✅ P0-1 接线；P1-1 沙箱（借 `ctx.sandbox`，无 provider 时诚实标 `unconfined`） | 保持 |
 | run_code（PTC） | **不接管** | ❌ 宿主 | 审计 + UI 标 `unconfined`，README 写明 |
 | 环境变量 / 凭据 | Execution（env 策略） | ✅ P0-2：runner 只传 allowlist + 显式 env | 保持 |
 | 会话/消息 | Policy（读矩阵） | ◐ 只读授权 | 保持，不扩 |
@@ -170,8 +170,8 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 
 | ID | 任务 | 验收 |
 | --- | --- | --- |
-| P1-1 | Windows 沙箱（Job object + restricted token + ACL），Linux namespace/cgroup | 子进程只能写 scratch/overlay 映射区，越界写被内核拒绝 |
-| P1-2 | 资源上限：进程数/超时/内存、overlay 配额 | 超限启动/写入被拒，`/state` 显示用量 |
+| P1-1 ✅ | **Windows 沙箱**（2026-12-13 完成）：runner 委托 `ctx.sandbox.confine`（DSH 的 windows-acl restricted-token runner），scratch work 目录即受限写根；模式来自 DSH 权限 preset，`danger-full-access` 时按审批结果放开；无 provider 时诚实降级为 `unconfined:true`，`requireSandbox` 可改成 fail-closed | 子进程只能写 scratch/私有临时目录，越界写被 ACL 拒绝 |
+| P1-2 | 资源上限：进程数/超时/内存、overlay 配额（超时与物化大小上限已有；内存/进程数/Job object 未做） | 超限启动/写入被拒，`/state` 显示用量 |
 | P1-3 | 会话级策略收窄（Q2 的"收窄"部分）+ 决策账本（pending/answer） | 会话策略不能比工作区宽；ask 无 approval 时 pending 可答 |
 | P1-4 | 挂载 config 显式注入凭据（Q4 的后半） | 凭据只在挂载内可见，审计可追踪 |
 

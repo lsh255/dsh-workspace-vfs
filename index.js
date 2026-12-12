@@ -105,6 +105,14 @@ export class WorkspaceVfs {
       // Host variables (beyond the built-in allowlist) that child processes may
       // inherit. Empty by default: permission isolation denies by omission.
       envAllow: Array.isArray(config.runner?.envAllow) ? config.runner.envAllow.map(String) : [],
+      // Delegate confinement to the DSH sandbox provider (Windows: the ACL
+      // restricted-token runner). Absent service = unconfined, audited as such.
+      confine: async (argv, policy, signal) => {
+        const sandbox = this.ctx.get?.('sandbox')
+        if (sandbox === undefined || sandbox === null || typeof sandbox.confine !== 'function') return undefined
+        return sandbox.confine(argv, policy, signal)
+      },
+      requireSandbox: config.runner?.requireSandbox === true,
       audit: this.audit,
       log: this.log,
     })
