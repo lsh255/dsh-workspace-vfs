@@ -69,6 +69,8 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
   `test/client.mjs` 会把 bundle 真加载一遍并跑纯函数断言，能兜住语法/接线错误。
 - 以后若找回源码，把它放进仓库（建议 `client-src/`），恢复"改源码再生成 bundle"的流程，别再手改 bundle。
 - 分支：`sidebar-ui` 用于侧边栏 UI 迭代（基于 `main`）；UI 改动只影响 client.js，不需要重启 DSH。
+- 分支：`arch/workspace-as-vm` 用于"工作区即 VM"的架构探索（基于 `sidebar-ui`，先合 PR #1 再 rebase）；
+  规划稿在 [WORKSPACE-AS-VM.md](WORKSPACE-AS-VM.md)（缺什么、多做什么、P0/P1/P2 路线图、待拍板问题）。
 
 ---
 
