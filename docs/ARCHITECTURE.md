@@ -34,6 +34,7 @@
 | `lib/tool-schema.js`| 工具注册前的 `parameters` 形状断言（object root） |`assertObjectParameters` |
 | `lib/policy.js`| 工作区策略：命令前缀/通配匹配、隐藏路径 glob、祖先折叠（只能收窄）、影响预览 |`commandVerdict` `isHidden` `effectivePolicy` `commandImpact` |
 | `lib/hidden-world.js`| 把隐藏路径包成"不存在"的世界视图（shell 内建与 runner 共用） |`HiddenWorld` |
+| `lib/quota.js`| 每工作区 overlay 字节/文件计数、配额检查、`/state` 用量 |`Quota` |
 | `lib/shell.js`| 虚拟 shell：引号/变量/管道/重定向/内建命令，未知命令交给 runner |`VirtualShell` |
 | `lib/runner.js`| 受控子进程（白名单、超时、回收、env allowlist） |`Runner` `scrubbedEnv` |
 | `plugin/shell.js`| **替换`ctx.shell`**：bash/pwsh 命令进工作区；PTC 的 subprocess 不动（§14.2） |`WorkspaceShell` |
@@ -426,26 +427,21 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
 
 ---
 
-## 15. 下一步（按优先级）
+## 15. 路线图
 
-**P0——把访问链做完整**
+**已完成（2026-12-13）**：P0-1 shell 接管、P0-2 env allowlist、P0-3 工作区策略、P0-4 passthrough 显式化、
+P0-5 审计；P1-1 沙箱（借 `ctx.sandbox`）；P1-2 资源约束（overlay 配额 + runner 并发）。
+细节见 [HANDOVER §4](HANDOVER.md) 与 [HISTORY](HISTORY.md)。
 
-1. 访问链支持三级（read → write → host），"逐级"规则已经预留；
-2. 面板里显示临时链历史（谁、为什么、哪一轮）+ 手动 pop 任意一层；
-3. `/state` 之外也做对账：`/diff`、`/grants` 写前的 stale 检查；
-4. prune 时把孤儿 overlay/state 移到 `trash/`（可恢复，不占视线）。
+**下一步（按优先级）**
 
-**P1——可用性与可观测**
-
-5. 审计查询 UI（谁在什么时候读了谁的什么）；
-6. 会话导出：把某工作区的会话导出成 markdown 写进它自己的 world（现在得手写脚本）；
-7. 挂载来源校验：拒绝挂载到别的工区锚点内部（避免递归/遮蔽）；
-8. commit 冲突策略：锚点文件被外部改过时怎么办（现在直接覆盖）。
-
-**P2——跨平台**
-
-9. POSIX 适配：大小写敏感、无盘符、`/` 根路径边界；
-10. runner 接上平台沙箱（Windows 走 ACL，Linux 走 namespace）。
+1. **P1-2 尾巴**：Job object 的内存/活动进程数上限（DSH sandbox 不暴露 limit，需 native/FFI）。
+2. **P1-3**：会话级策略只能比工作区更窄；决策账本（`policy-denied` / pending 可查询、可 answer）。
+3. **P1-4**：挂载 config 显式注入凭据（凭据只在挂载内可见，审计可追踪）。
+4. **健壮性**：访问链三级（read → write → host，逐级规则已预留）；面板显示临时链历史 + 手动 pop；
+   `/diff`、`/grants` 写前 stale 检查；prune 时孤儿 overlay/state 移到 `trash/`；挂载来源校验；
+   commit 冲突策略。
+5. **平台**：POSIX 适配（大小写、盘符、`/` 根路径边界）。
 
 ---
 

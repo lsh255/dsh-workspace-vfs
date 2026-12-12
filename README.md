@@ -2,12 +2,26 @@
 
 Workspace nesting with an explicit read matrix, over a virtual filesystem.
 
-> 开发者文档：[架构](docs/ARCHITECTURE.md) · [踩坑记录](docs/PITFALLS.md) · [交接页](docs/HANDOVER.md)
+> 文档索引：[docs/README.md](docs/README.md) ·
+> [架构](docs/ARCHITECTURE.md) · [抽象](docs/ABSTRACTION.md) · [踩坑](docs/PITFALLS.md) ·
+> [交接](docs/HANDOVER.md) · [实施流水](docs/HISTORY.md)
 
 Inspired by [dsh-workspace-nest](https://github.com/CIBUDAYI3906/dsh-workspace-nest)
 (MIT) for the sidebar tree, and by [Mirage](https://github.com/strukto-ai/mirage)
 for the capability model: a workspace is a set of mounts plus a permission
 document, not a directory the agent can walk freely.
+
+## 目录
+
+- [隔离边界（先读这一节）](#隔离边界先读这一节)
+- [What it does](#what-it-does)
+- [Session history](#session-history)
+- [Installing](#installing)
+- [Storage](#storage)
+- [The access chain](#the-access-chain)
+- [The client half](#the-client-half)
+- [Honest limits](#honest-limits)
+- [Tests](#tests)
 
 ## 隔离边界（先读这一节）
 
@@ -387,7 +401,7 @@ every host-side module.
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,
-                        # managed block (shell takeover rows)
+                        # overlay quota, managed block (shell takeover rows)
 node test/shell.mjs     # the virtual shell's command language
 node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist,
                         # sandbox wrapper (confined / fallback / fail-closed)

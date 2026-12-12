@@ -1,9 +1,34 @@
-# dsh-workspace-vfs 踩坑记录（2026-12-12）
+# dsh-workspace-vfs 踩坑记录（2026-12-12 → 12-13）
 
 把 `dsh-workspace-vfs` 从"能在本机跑"改成"能装、能卸、被别的插件折腾也不会把宿主搞挂"的过程中，
 真正踩到的坑。每条按 **现象 → 原因 → 修法 → 教训** 写，方便下次直接查。
 
-配套：`ARCHITECTURE.md`（结构）、仓库 https://github.com/lsh255/dsh-workspace-vfs
+配套：[ARCHITECTURE](ARCHITECTURE.md)（结构）· [HANDOVER](HANDOVER.md)（环境/纪律）·
+仓库 https://github.com/lsh255/dsh-workspace-vfs
+
+## 速查
+
+| # | 坑 | 一句话 |
+| --- | --- | --- |
+| [0](#0-今天的故障时间线utc) | 故障时间线 | 2026-12-12 从装不上到恢复的经过 |
+| [1](#1-最严重node_modules-里的包会被-pnpm-删掉) | pnpm 删包 | 必须用 `link:` 依赖 |
+| [2](#2-关掉内置换成我的必须自带回退路径) | 没有回退 | 换 provider 必须带 `!!js` 闸门 |
+| [3](#3-写配置之前先证明配置指向的东西能用) | 配置指向坏路径 | 写前先 import 验证 |
+| [4](#4-cordispatchyml-是共享文件别人也会重写) | 共享 patch | 别的插件会重写整个文件 |
+| [5](#5-sessionquery-在一个-isolate-group-里) | isolate group | 组内行要靠 group 插入 |
+| [6](#6-路径大小写vpath-必须从原拼写切) | 大小写 | vpath 保留原拼写 |
+| [7](#7-会话身份--当前工作目录) | 会话身份 | cwd 不是 session id |
+| [8](#8-收养是惰性的--面板里看不见) | 惰性收养 | 面板打开时主动收养 |
+| [9](#9-嵌套行标签用的是路径尾段) | 标签 | title 优先，路径兜底 |
+| [10](#10-空目录-vs-有内容的目录) | 空/有内容 | 有内容 → passthrough |
+| [11](#11-小坑速查) | 小坑 | 杂项 |
+| [12](#12-可复用的排查套路) | 排查套路 | 怎么定位 |
+| [13](#13-一条必须写死的纪律) | 纪律 | 离线改 patch |
+| [14](#14-注册了却没生效scoped-工具遮蔽全局) | scoped 遮蔽 | agent scope 才能盖 preset |
+| [15](#15-裸参数表--每个回合都-4002026-12-12-事故) | 裸参数表 | object root + 断言 |
+| [16](#16-可拖拽行里的文字选不中) | 选中 | user-select + 选区判断 |
+| [17](#17-标题不是主键同名会话要工作区--时间) | 同名标题 | 工作区 + 时间消歧 |
+| [18](#18-接管-ctxshell停-provider停-pwsh-工具env-用-allowlist) | 接管 shell | 停 provider/pwsh，env allowlist |
 
 ---
 
