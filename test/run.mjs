@@ -189,6 +189,22 @@ await test('a missing or junk install instant is left absent', async () => {
   assert.equal(normalizeTable({ version: 1, installedAt: '', workspaces: {} }).installedAt, undefined)
 })
 
+await test('kind is derived from the host flag, so old tables migrate', async () => {
+  // A table written before `kind` existed only carries `host`; the two must
+  // never disagree, and a stale kind on disk must not survive a load.
+  const table = normalizeTable({
+    version: 1,
+    workspaces: {
+      disk: { anchor: 'D:\\disk', host: true, kind: 'virtual' },
+      virtual: { anchor: 'D:\\virtual', host: false, kind: 'passthrough' },
+      missing: { anchor: 'D:\\missing' },
+    },
+  })
+  assert.equal(table.workspaces.disk.kind, 'passthrough')
+  assert.equal(table.workspaces.virtual.kind, 'virtual')
+  assert.equal(table.workspaces.missing.kind, 'virtual')
+})
+
 console.log('access chain')
 
 await test('the base is the ceiling and switches move one level', async () => {

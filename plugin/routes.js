@@ -252,6 +252,7 @@ export function apply(ctx) {
           title: titles.get(entry.id) ?? entry.title,
           anchor: entry.anchor,
           host: entry.host === true,
+          kind: entry.host === true ? 'passthrough' : 'virtual',
           mounts: entry.mounts ?? [],
           grants: normalizeGrants(entry.grants, entry.id),
           access: svc.baseAccessOf(entry.id),
@@ -309,7 +310,11 @@ export function apply(ctx) {
         const entry = svc.store.get(wsId)
         if (entry === undefined) throw new Error('unknown workspace: ' + wsId)
         const host = body.host !== false
-        await svc.store.mutate(db => { if (db.workspaces[wsId] !== undefined) db.workspaces[wsId].host = host })
+        await svc.store.mutate(db => {
+          if (db.workspaces[wsId] === undefined) return
+          db.workspaces[wsId].host = host
+          db.workspaces[wsId].kind = host ? 'passthrough' : 'virtual'
+        })
         svc.invalidate(wsId)
         await svc.audit.log({ kind: 'mode', wsId, host })
         sendJson(res, 200, { ok: true, workspaceId: wsId, host })

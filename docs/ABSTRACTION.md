@@ -61,7 +61,7 @@ Mirage 的 `typescript/packages/dsh` 是一层很薄的适配器，把 `mirage-c
 | `overlay` | 虚拟写层（真实磁盘只有 commit 才变） | ✅ `lib/overlay.js` |
 | `mounts` | 挂载点 → 宿主目录，`mode: read \| overlay` | ✅ `lib/vfs.js` |
 | `commit` / `discard` | 写回锚点 / 丢弃写层 | ✅ |
-| **passthrough** | 显式"直通磁盘"工作区（原 `host:true`） | ◐ 语义在，类型/UI 未显式化（P0-4） |
+| **passthrough** | 显式"直通磁盘"工作区（原 `host:true`） | ✅ P0-4（2026-12-13）：`kind:'passthrough'` 显式、`/state` 带出、UI 标「直通」 |
 | 边界 | **挂载表 + 工作区表就是边界**；不读 DSH 的 workspaceRoot | ✅ |
 
 **接口形态（目标）**：`worldFor(wsId)`、`resolve(path, cwd)`、`listDir/stat/readText/writeText/...`、`commit/discard`、`mounts` 的增删与模式。延续现有 `ctx.fs` 替换方式，不新增对外服务。
@@ -163,7 +163,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | **P0-1 ✅** | **shell 接线**（2026-12-12 完成）：`workspace-vfs-shell` 进托管块；停用 stock `bash-sandbox`/`pwsh-sandbox`/`tool-pwsh`，Windows 上打开 `tool-bash`；bash 走工作区执行器 | `plugin/shell.js`、`lib/runner.js`、`tools/patch-block.mjs` | `test/smoke.mjs` 的 shell executor 用例；重建托管块后 `bash` 在子工作区只看到本世界；PTC 保持宿主 |
 | **P0-2 ✅** | **env 策略**（2026-12-12 完成）：runner 从黑名单改为 **allowlist**（`KEEP_ENV` + 部署 `envAllow` + 每次请求 `extraEnv`）；宿主其余变量默认不继承 | `lib/runner.js`、`plugin/shell.js`、`index.js` | `test/runner.mjs`：名字不含 KEY/TOKEN 的宿主变量也不继承；显式注入可见 |
 | **P0-3 ✅** | **工作区策略基线**（2026-12-13 完成）：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob，隐藏即不存在）、子工作区继承只能收窄；独立「策略」UI + 保存前二次确认（影响预览） | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js`、`plugin/routes.js`、`client.js` | `test/policy.mjs` 11 条 + smoke 拦截/隐藏/继承；给 `deny: ['rm*']` 后 `rm` 被拒（exit 126）；`hide` 路径 `stat` 返回不存在；子策略不能删父规则 |
-| **P0-4** | **passthrough 显式化**：`host:true` → `kind: 'passthrough'`；UI 标注；行为与虚拟工作区在同一张表里可区分 | `index.js`、`client.js`、`routes.js` | `/state` 明确标 kind；UI 有标识；旧数据迁移兼容 |
+| **P0-4 ✅** | **passthrough 显式化**（2026-12-13 完成）：`kind: 'passthrough' \| 'virtual'` 由 `host` 派生（旧表迁移兼容）；`/state` 带出；侧栏行标「直通」、hover 说明"读写直接落盘（无文件权限隔离）" | `lib/store.js`、`index.js`、`plugin/routes.js`、`client.js` | `test/run.mjs` 旧表迁移断言 + smoke 两种收养路径的 kind 断言；`/state` 明确 kind；UI 有标识 |
 | **P0-5** | **文档与审计**：README 写明 PTC/unconfined 缺口；审计字段补齐（unconfined、policy deny、hide 命中） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；审计可按工作区查询 |
 
 ### P1

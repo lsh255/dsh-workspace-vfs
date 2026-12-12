@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（下方 §1.2） |
-| 测试 | `node test/run.mjs` … 9 个文件，共 **156** 条断言 |
+| 测试 | `node test/run.mjs` … 9 个文件，共 **157** 条断言 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
 
@@ -142,6 +142,10 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 用最近 `runner-run` 审计和世界路径采样说明影响）；创建子工作区只显示继承提示。
 测试 156 条（policy 12，smoke 29）。**需要重启 DSH 生效（宿主代码）；client.js 改动需刷新页面。**
 
+**passthrough 显式化 P0-4（2026-12-13）**：`kind: 'passthrough' | 'virtual'` 由 `host` 派生
+（`normalizeTable` 覆盖旧值，老表自动迁移）；`/state` 带出；侧栏标题后显示「直通」小标，
+hover 写"读写直接落盘（无文件权限隔离）"，虚拟行写"读写经 overlay"。测试 157 条（run 33）。
+
 
 **侧边栏会话标题（sidebar-ui 分支）**：标题可选取（覆盖行级 user-select、拒绝从标题起拖拽、
 有选区时行点击不打开会话），会话菜单新增**复制标题**；配套 `session_search` 现在也匹配
@@ -202,7 +206,7 @@ ripgrep 版；全局注册保留为兜底。细节见 ARCHITECTURE §14.1、PITF
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → 要**重启 DSH**；只有 `client.js` → **F5 刷新**。
    一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，156 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，157 条，改完必须全绿；
    新增工具务必测 `execute()` 本身（我们曾因只测注册漏掉一个必崩的 bug），
    **参数 schema 由 `test/schema.mjs` 兜住**（裸属性表会让每个回合 400）。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root

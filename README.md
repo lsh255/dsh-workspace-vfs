@@ -21,6 +21,7 @@ document, not a directory the agent can walk freely.
 | `pwsh` | ⚠️ 不再提供 | 工作区 shell 是 POSIX 命令语言，`tool-pwsh` 由托管块停用（见「Honest limits」） |
 | `run_code` | ❌ 宿主 | PTC 走 `ctx.subprocess`，刻意不接管，审计标 `unconfined` |
 | 命令与路径策略（工作区） | ✅ 强制 | 工作区策略：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob）；只能收窄 DSH 上限，子工作区继承且只能更窄 |
+| 直通磁盘工作区（passthrough） | ❌ 不隔离（显式） | 收养"已有内容"的物理目录时 `kind:'passthrough'`：读写直接落盘、无 overlay/commit；访问链与策略仍生效；侧栏标「直通」 |
 
 ### `glob` / `grep` 为什么能隔离
 
@@ -366,7 +367,7 @@ every host-side module.
 
 ## Tests
 
-156 assertions, no framework:
+157 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

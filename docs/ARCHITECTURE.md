@@ -61,6 +61,7 @@
 | `anchor` | 工作区根目录的**宿主**绝对路径（唯一寻址方案，见 §5） |
 | `title` | 显示名；DSH 注册表是最终权威（`/state` 以注册表为准） |
 | `host` | true = 宿主直通（读写真实磁盘）；false = 虚拟世界 |
+| `kind` | `'passthrough' \| 'virtual'`，**由 `host` 派生**（`normalizeTable` 覆盖磁盘上的旧值）：直通工作区读写直接落盘、无 overlay/commit；访问链与策略仍然生效 |
 | `mounts[]`|`{id,name,hostPath,mode:'read'\|'overlay'}` |
 | `grants`|`{canRead:[], readableBy:[]}`，两个拼写同一张有向图 |
 | `access`|`'read' \| 'write'`，访问链的**基础档**；缺省 = write |
@@ -300,7 +301,7 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
-| `test/run.mjs` | 32 | paths / grants / overlay / vfs / store / 对账 / 访问链策略 / 托管块语义比较 |
+| `test/run.mjs` | 33 | paths / grants / overlay / vfs / store（含 kind 迁移）/ 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
 | `test/runner.mjs` | 9 | 受控 runner（回收、超时、env allowlist、stdin、审计） |
 | `test/smoke.mjs` | 29 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** |
@@ -309,7 +310,7 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **156** | 无框架，纯 `node:assert` |
+| 合计 | **157** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
@@ -394,6 +395,15 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   拒绝方式/继承规则。路由：`POST /policy`、`POST /policy/preview`（都不执行命令，预览是只读的）。
 - **边界**：策略只作用于 `ctx.fs` 与 `ctx.shell` 两个缝；`run_code`（`ctx.subprocess`）不在其中，
   与 P0-1/P0-2 的边界一致。
+
+### 14.5 passthrough 显式化（P0-4）
+
+- **`kind` 是派生值**：`normalizeTable` 每次 load 都用 `host` 重算 `kind`，不信任磁盘上的旧值；
+  老表（只有 `host`）自动迁移，两者永不失配。`POST /mode` 改 `host` 时同时改 `kind`。
+- **`/state` 带 `kind`**（`'passthrough' | 'virtual'`），UI 据此标注：直通行在标题后显示「直通」，
+  hover 写明"读写直接落盘（无文件权限隔离）"；虚拟行写"读写经 overlay"。
+- **不是"没有权限"**：直通只表示没有 overlay/commit；访问链、跨区读矩阵、工作区策略仍然生效。
+  隔离差异在**落盘路径**，不在授权。
 
 ---
 

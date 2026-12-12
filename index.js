@@ -165,6 +165,7 @@ export class WorkspaceVfs {
       grants: { canRead: [], readableBy: [] },
       overlay: { epoch: 1, createdAt: nowIso() },
       host,
+      kind: host ? 'passthrough' : 'virtual',
     }
     await this.store.mutate(db => { db.workspaces[record.id] = entry })
     await this.audit.log({ kind: 'workspace-adopted', wsId: record.id, path: record.path, host, physical })
@@ -429,6 +430,7 @@ export class WorkspaceVfs {
         policy: normalizePolicy(spec.policy),
         overlay: { epoch: 1, createdAt: nowIso() },
         host: false,
+        kind: 'virtual',
       }
       if (typeof spec.parentId === 'string' && spec.parentId !== '') applyParentDefault(db.workspaces, id, spec.parentId)
     })

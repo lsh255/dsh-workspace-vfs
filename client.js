@@ -545,6 +545,7 @@ window.__ModuleLoader__.load({
       const [subReadableBy, setSubReadableBy] = useState([]);
       const [peerChoices, setPeerChoices] = useState([]);
       const [peerNames, setPeerNames] = useState({});
+      const [kinds, setKinds] = useState({});
       const [permTarget, setPermTarget] = useState(null);
       const [permBusy, setPermBusy] = useState(false);
       const [permError, setPermError] = useState(null);
@@ -623,6 +624,16 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         return () => { cancelled = true; };
       }, [policyTarget]);
+      useEffect(() => {
+        let cancelled = false;
+        fetch('/dsh-workspace-vfs/state').then((response) => response.json()).then((body) => {
+          if (cancelled || body === null || body.ok !== true || !Array.isArray(body.workspaces)) return;
+          const map = {};
+          for (const row of body.workspaces) map[row.id] = row.kind === "passthrough" ? "passthrough" : "virtual";
+          setKinds(map);
+        }).catch(() => {});
+        return () => { cancelled = true; };
+      }, []);
       const current = currentSessionId(sessionList);
       const needle = query.trim();
       const forest = useMemo(() => buildForest(items), [items]);
@@ -771,6 +782,7 @@ window.__ModuleLoader__.load({
                         children: label
                       }
                     ),
+                    kinds[view.workspaceId] === "passthrough" ? /* @__PURE__ */ jsx("span", { className: css.meta, title: "直通磁盘：读写直接落到磁盘，没有文件权限隔离", children: "直通" }, "kind") : null,
                     /* @__PURE__ */ jsxs("span", { className: css.rowActions, children: [
                       /* @__PURE__ */ jsx(
                         RowAction,
@@ -848,6 +860,7 @@ window.__ModuleLoader__.load({
                 /* @__PURE__ */ jsx("div", { className: css.hoverTitle, children: view.title }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverPath, children: view.path }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: counts }),
+                /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: kinds[view.workspaceId] === "passthrough" ? "直通磁盘 · 读写直接落盘（无文件权限隔离）" : "虚拟工作区 · 读写经 overlay" }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: fmt(TEXT.hoverCreated, { time: absoluteTime(Date.parse(view.createdAt)) }) })
               ] }),
               copyText: view.path,
