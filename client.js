@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
     const IconFolderOpen16 = pickIcon("IconFolderOpen16", "IconFolderOpen");
     const IconPlusOutline16 = pickIcon("IconPlusOutline16", "IconPlusOutline");
     const IconProjectAddOutline16 = pickIcon("IconProjectAddOutline16", "IconProjectAddOutline");
+    const IconRefreshOutline = pickIcon("IconRefreshOutline16", "IconRefreshOutline");
     const IconSearchOutline16 = pickIcon("IconSearchOutline16", "IconSearchOutline");
     const IconTrashOutline16 = pickIcon("IconTrashOutline16", "IconTrashOutline");
     const IconTriangleRightFill14 = pickIcon("IconTriangleRightFill14", "IconTriangleRightFill");
@@ -143,7 +144,8 @@ window.__ModuleLoader__.load({
       noticeFailed: "{action}\u5931\u8D25\uFF1A{reason}",
       hoverCreated: "\u521B\u5EFA\u4E8E {time}",
       countSessions: "{n} \u4E2A\u4F1A\u8BDD",
-      countChildren: "{n} \u4E2A\u5B50\u5DE5\u4F5C\u533A"
+      countChildren: "{n} \u4E2A\u5B50\u5DE5\u4F5C\u533A",
+      refresh: "\u5237\u65B0\u5DE5\u4F5C\u533A\u4E0E\u4F1A\u8BDD"
     };
     function fmt(template, values) {
       return template.replace(/\{(\w+)\}/g, (match, key) => values[key] === void 0 ? match : String(values[key]));
@@ -1222,6 +1224,18 @@ window.__ModuleLoader__.load({
               }
             )
           ] }),
+          /* @__PURE__ */ jsx(Tooltip, { label: TEXT.refresh, side: "bottom", delayMs: 500, children: /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              className: css.iconButton,
+              "aria-label": TEXT.refresh,
+              onClick: () => {
+                window.location.reload();
+              },
+              children: /* @__PURE__ */ jsx(IconRefreshOutline, { size: 16 })
+            }
+          ) }),
           /* @__PURE__ */ jsx(Tooltip, { label: TEXT.addWorkspace, side: "bottom", delayMs: 500, children: /* @__PURE__ */ jsx(
             "button",
             {

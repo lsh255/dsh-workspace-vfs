@@ -269,7 +269,10 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 - 三个对话框：新建子工作区（名称 / 挂载 / 授权 / 物理磁盘创建）、权限与挂载（访问模式 / 挂载 / 授权 / diff / 提交放弃）、新建工作区（物理磁盘）；
 - 所有写操作走 `/dsh-workspace-vfs/*` 路由；"物理磁盘创建"走宿主网关（人类专属）；
 - 标签规则：`workspaceLabel(view, trail)` —— **title 优先**，路径尾段只做兜底；
-- 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档。
+- 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档；
+- 标题行右侧两个 `iconButton`：**刷新**（重新加载客户端，重新同步工作区与 session 列表）与**新建工作区**；
+  session 列表由宿主的 client store 推送，客户端侧没有单独的"重拉列表" API，所以刷新按钮走整页 reload
+  （展开状态存在 `dsh.workspaceVfs.view.v1`，reload 不会丢）。
 
 ---
 
