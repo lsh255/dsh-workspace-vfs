@@ -116,6 +116,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 | **真机 shell 接管（P0-1）** | 重启后实测（2026-12-13） | `bash` 可用：`pwd` → `/build/dsh-workspace-vfs`（虚拟路径）；`pwsh` 报 `unknown tool`（按 agent 限制生效）；`cd test; node ...` 在该目录执行（cwd 修复生效）；审计 `runner-run` 带 `unconfined: true` |
 | **真机策略（P0-3）** | 重启后实测（2026-12-13，vfs-demo） | `deny: ['rm*']` → `rm` 被拒（exit 126，stderr 带规则）；`hidePaths: ['*.env']` → `ls`/`cat`/`read` 全部看不到（`HiddenWorld` 生效）；预览用 53 条审计算出 35 条会被 `node*` 拦下、`/x.env` 将不可见 |
 | **真机 passthrough/审计（P0-4/P0-5）** | 重启后实测（2026-12-13） | `/state` 的 `kind`：DSH_workspace、demo2 = passthrough；vfs-demo、websession = virtual；隐藏访问审计出 `policy-hidden`（`rule:"*.env"`，`source:"shell"` 与 `"fs"` 各一条） |
+| **真机沙箱（P1-1）** | 重启后实测（2026-12-13，vfs-demo 虚拟工作区） | preset 为 `danger-full-access` 时虚拟工作区仍被收窄到 `workspace-write`：往 Desktop 写 → **EPERM**；工作区内写 OK 且回写 overlay（`changed:1`）；审计 `unconfined:false`、`sandbox:{mode:"workspace-write",denied:false,enforcement:"partial"}`；passthrough 区继承 preset（不包沙箱） |
 | **真机 env allowlist（P0-2）** | 子进程打印 `process.env` | 只有 `KEEP_ENV` + 注入的 `DSH_*` + Node/libuv 自补的 Windows 必需变量；没有宿主密钥 |
 | **run_code（PTC）** | 本会话没有该工具，未实测 | `ctx.subprocess` 未接管，按设计仍是宿主通道（README 已写明） |
 
@@ -152,7 +153,7 @@ restricted-token runner），`workspaceRoot` = scratch work 目录（受限写�
 `workspace-write`**（收窄 preset），**passthrough 工作区继承 preset**；无 provider 时诚实降级
 `unconfined: true`，`requireSandbox: true` 改成 fail-closed。审计 `sandbox` 字段记录
 `{mode, denied, enforcement, runnerFailed}`（对齐 tool-bash 的 output schema）。未做：Job object（进程树用 `taskkill /T`）、内存/进程数上限、
-Linux 后端。测试 164 条（runner 15、smoke 30）。**需要重启验证越界写被拒。**
+Linux 后端。测试 164 条（runner 15、smoke 30）。**已验证（vfs-demo）：越界写 EPERM、区内写回 overlay、审计 `enforcement:"partial"`。**
 
 
 **侧边栏会话标题（sidebar-ui 分支）**：标题可选取（覆盖行级 user-select、拒绝从标题起拖拽、
