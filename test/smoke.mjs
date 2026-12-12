@@ -278,6 +278,22 @@ await test('a denied command fails before running and is audited', async () => {
   await svc.setPolicy('w-child', {})
 })
 
+await test('the shell hides policy-hidden paths too', async () => {
+  await svc.setPolicy('w-child', { hidePaths: ['*.env'] })
+  const visible = await provider.resolve('visible.txt', { cwd: childAnchor })
+  await provider.writeText(visible, 'visible')
+  const world = await svc.worldFor('w-child')
+  await world.writeText('/hidden.env', 'secret')
+  const shell = new WorkspaceShell(ctx)
+  const listing = await (await shell.execute(shell.resolve({ command: 'ls', workdir: childAnchor }))).result()
+  assert.equal(listing.stdout.text.includes('hidden.env'), false)
+  assert.ok(listing.stdout.text.includes('visible.txt'))
+  const cat = await (await shell.execute(shell.resolve({ command: 'cat hidden.env', workdir: childAnchor }))).result()
+  assert.notEqual(cat.exitCode, 0)
+  assert.equal(cat.stdout.text, '')
+  await svc.setPolicy('w-child', {})
+})
+
 console.log('shell executor')
 
 await test('a builtin runs against the workspace world', async () => {

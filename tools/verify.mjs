@@ -43,6 +43,7 @@ export const REQUIRED_FILES = [
   'lib/shell.js',
   'lib/runner.js',
   'lib/policy.js',
+  'lib/hidden-world.js',
   'lib/tool-schema.js',
   'plugin/fs.js',
   'plugin/shell.js',

@@ -6,6 +6,7 @@
  * directory hides what is below it.
  */
 import assert from 'node:assert/strict'
+import { HiddenWorld } from '../lib/hidden-world.js'
 import {
   commandImpact,
   commandVerdict,
@@ -109,6 +110,46 @@ await test('allow-lists intersect, so a child cannot widen a parent allow-list',
 await test('an empty policy is recognized', async () => {
   assert.equal(isPolicyEmpty(emptyPolicy()), true)
   assert.equal(isPolicyEmpty(normalizePolicy({ denyCommands: ['x'] })), false)
+})
+
+console.log('hidden world view')
+
+await test('the hidden world view makes hidden paths absent for listings, stat and reads', async () => {
+  const files = new Map([['/a.env', 'A'], ['/b.txt', 'B'], ['/dir/c.env', 'C']])
+  const world = {
+    async list(v) {
+      const prefix = v === '/' ? '/' : v + '/'
+      const names = new Map()
+      for (const key of files.keys()) {
+        if (!key.startsWith(prefix)) continue
+        const name = key.slice(prefix.length).split('/')[0]
+        names.set(name, files.has(prefix + name) ? 'file' : 'dir')
+      }
+      return [...names].map(([name, type]) => ({ name, type }))
+    },
+    async stat(v) {
+      if (files.has(v)) return { type: 'file' }
+      const prefix = v === '/' ? '/' : v + '/'
+      if ([...files.keys()].some(key => key.startsWith(prefix))) return { type: 'dir' }
+      return undefined
+    },
+    async readText(v) { if (!files.has(v)) throw new Error('missing: ' + v); return files.get(v) },
+    async writeText(v, content) { files.set(v, content) },
+    async mkdir() {},
+    async delete(v) { files.delete(v) },
+    async move(from, to) { files.set(to, files.get(from)); files.delete(from) },
+  }
+  const view = new HiddenWorld(world, normalizePolicy({ hidePaths: ['*.env'] }))
+  assert.deepEqual((await view.list('/')).map(entry => entry.name), ['b.txt', 'dir'])
+  assert.deepEqual(await view.list('/dir'), [])
+  assert.equal(await view.stat('/a.env'), undefined)
+  assert.equal(await view.stat('/dir/c.env'), undefined)
+  assert.equal((await view.stat('/dir')).type, 'dir')
+  let caught
+  try { await view.readText('/a.env') } catch (error) { caught = error }
+  assert.equal(caught.code, 'ENOENT')
+  try { await view.writeText('/a.env', 'x') } catch (error) { caught = error }
+  assert.equal(caught.code, 'ENOENT')
 })
 
 console.log('impact preview')

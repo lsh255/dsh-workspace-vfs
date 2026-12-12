@@ -24,6 +24,7 @@
 
 import { VirtualShell } from '../lib/shell.js'
 import { commandVerdict } from '../lib/policy.js'
+import { HiddenWorld } from '../lib/hidden-world.js'
 import { RunnerError } from '../lib/runner.js'
 
 const DEFAULT_TIMEOUT = 120000
@@ -163,7 +164,10 @@ export class WorkspaceShell {
         } catch { /* auditing is best effort */ }
       } else {
         const world = await svc.worldFor(owner.wsId)
-        const shell = new VirtualShell(world, { runnerBinaries: svc.runner.binaries })
+        // Hidden paths must read as absent everywhere, not only through
+        // ctx.fs: the builtins and the runner materializer share this view.
+        const view = new HiddenWorld(world, policy)
+        const shell = new VirtualShell(view, { runnerBinaries: svc.runner.binaries })
         const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env })
         stdout += result.stdout
         stderr += result.stderr
@@ -173,7 +177,7 @@ export class WorkspaceShell {
           const timeoutMs = spec.onExpiry === 'none' ? 0 : spec.timeoutMs
           try {
             const outcome = await svc.runner.run({
-              world,
+              world: view,
               wsId: owner.wsId,
               argv: result.unknown,
               // The line may have `cd`-ed before this stage; run there, not at
