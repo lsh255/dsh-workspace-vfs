@@ -31,13 +31,14 @@
 | `lib/vfs.js` | 世界实现：`World`（虚拟）/ `HostWorld`（直通） | `World` `HostWorld` `VfsError` |
 | `lib/overlay.js`| 写层：文件 + 墓碑 + 指纹 |`Overlay` |
 | `lib/store.js`| workspaces.json 原子读写 |`Store` `normalizeTable` |
+| `lib/tool-schema.js`| 工具注册前的 `parameters` 形状断言（object root） |`assertObjectParameters` |
 | `lib/runner.js`| 受控子进程（白名单、超时、回收） |`Runner` |
 | `lib/audit.js`| JSONL 审计 |`AuditLog` |
 | `plugin/fs.js`| **替换`ctx.fs`**：解析 + 守卫 + 进程路径映射 | `WorkspaceFileSystem` |
 | `plugin/routes.js`| 客户端用的 HTTP 路由 + 对账 |`apply()` |
 | `plugin/tools-access.js`|`workspace_access`工具 |`apply()` |
 | `plugin/tools-session.js`| 重注册 5 个会话工具（矩阵授权） |`apply()` |
-| `plugin/tools-search.js`| glob/grep 的虚拟实现（当前被 preset 遮蔽，见 §14） |`apply()` |
+| `plugin/tools-search.js`| glob/grep 的虚拟实现；**按 agent scope 注册**以遮蔽 preset 版（§14.1） |`apply()` |
 | `plugin/spill.js`| 把溢出文件落进工作区 |`apply()` |
 | `client.js`| 侧栏树 + 三个对话框 |`dsh.client` bundle |
 | `tools/install.mjs` | 离线安装事务（备份/装依赖/验证/写块） | — |
@@ -104,6 +105,7 @@ frame 形状：`{to, from, by, sessionId, reason, createdAt, approved}`
 | I7 | 访问链：**base 是天花板**；降权自由，超过 base 要批准 |
 | I8 | 临时授权活不过本回合（`turn/end` 清帧） |
 | I9 | plugin 缺席 = 宿主照旧（patch 里每一行 disable 都有 `!!js` 闸门） |
+| I10 | 每个工具注册的 `parameters` 都是 JSON Schema object root（`lib/tool-schema.js` 在注册前断言；裸属性表会让每个回合 400，见 PITFALLS §15） |
 
 ---
 
@@ -280,22 +282,44 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `test/runner.mjs` | 7 | 受控 runner（回收、超时、环境清洗、审计） |
 | `test/smoke.mjs` | 19 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 |
 | `test/session.mjs` | 26 | 会话策略 + **每个工具的 execute()** 喂真实形状 |
+| `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
+| `test/schema.mjs` | 12 | 8 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **105** | 无框架，纯 `node:assert` |
+| 合计 | **127** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access），不依赖 cordis，直接单测；
 2. **需要 ctx 的走 smoke**：真 `WorkspaceVfs`+ 真`WorkspaceFileSystem`；
 3. **工具要测 execute() 而不是只测注册**——今天的 `session_trace` 崩溃就是只测了注册没测执行；
-4. **bundle 里的纯函数抠出来测**（正则按签名匹配，签名变了测试会红，不会静默跳过）。
+4. **bundle 里的纯函数抠出来测**（正则按签名匹配，签名变了测试会红，不会静默跳过）；
+5. **工具 schema 单独测形状**（`test/schema.mjs`）：`register()` 不校验 `parameters`，
+   裸属性表会原样上线并让每一个请求 400。
 
 ---
 
 ## 14. 已知缺口
 
+### 14.1 搜索工具是怎么接管的（原 P0，已修）
+
+`glob`/`grep` 由 agent preset 在**会话 scope** 里注册；DSH 的规则是
+**scoped 工具遮蔽全局**，所以只在全局层注册的实现永远轮不到，实际跑的是宿主
+ripgrep（能读父目录、返回绝对路径）。
+
+修法：监听 `agent/created`，用 `agent.ctx.tools.register` 把同一份虚拟实现注册进
+**agent 自己的 scope**。`agent.ctx` 在 cordis 里是 traceable 代理，服务方法读到的
+`this.ctx` 就是 agent scope（用打包的 cordis + dsh-scope 做过离线 probe 验证）；
+agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent 销毁自动注销。
+全局注册保留为兜底（重载前已存在的 agent / 非 agent 调用方），它仍会被 preset 层遮住。
+
+两条边界：
+
+- 本插件加载**之前**就存在的 agent 留在 preset 版（正常启动时插件先加载，所以这是重载边角）；
+- 替换按**名字**进行：别的 preset 自带同名搜索也会被遮住，不会链回原实现。
+
+### 14.2 仍然存在的缺口
+
 | 缺口 | 细节 |
 | --- | --- |
-| **glob/grep 不完全隔离** | 由 agent preset 在**会话 scope** 注册，**scoped 工具遮蔽全局**；我们的实现落在全局层被遮蔽，实际跑的是宿主 ripgrep（能读父目录、返回绝对路径）。只在 DSH 内核/preset 侧能修。 |
 | bash / pwsh / run_code 是宿主 | PTC 运行时靠它们起 worker，替换会让 `run_code` 直接不可用 |
 | runner 未沙箱 | 白名单 + 超时 + 审计，但子进程能写 scratch 之外 |
 | session_search 只覆盖锚点根 | 底层只能按 cwd 精确过滤 |
@@ -307,30 +331,24 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 ## 15. 下一步（按优先级）
 
-**P0——把最大的洞补上**
+**P0——把访问链做完整**
 
-1. **glob/grep 真正走虚拟层**：
-   - 方案 A（推荐）：在 agent 创建钩子里拿 `agent.ctx.tools.register` 做 **per-session scoped 注册**，遮住 preset 的那份；
-   - 方案 B：改 `dsh-web-app/presets/cordis.patch.yml`，把 `tool-fs-search` 换成我们的实现（要维护 fork）。
+1. 访问链支持三级（read → write → host），"逐级"规则已经预留；
+2. 面板里显示临时链历史（谁、为什么、哪一轮）+ 手动 pop 任意一层；
+3. `/state` 之外也做对账：`/diff`、`/grants` 写前的 stale 检查；
+4. prune 时把孤儿 overlay/state 移到 `trash/`（可恢复，不占视线）。
 
-**P1——把现有语义做完整**
+**P1——可用性与可观测**
 
-2. 访问链支持三级（read → write → host），"逐级"规则已经预留；
-3. 面板里显示临时链历史（谁、为什么、哪一轮）+ 手动 pop 任意一层；
-4. `/state` 之外也做对账：`/diff`、`/grants` 写前的 stale 检查；
-5. prune 时把孤儿 overlay/state 移到 `trash/`（可恢复，不占视线）。
+5. 审计查询 UI（谁在什么时候读了谁的什么）；
+6. 会话导出：把某工作区的会话导出成 markdown 写进它自己的 world（现在得手写脚本）；
+7. 挂载来源校验：拒绝挂载到别的工区锚点内部（避免递归/遮蔽）；
+8. commit 冲突策略：锚点文件被外部改过时怎么办（现在直接覆盖）。
 
-**P2——可用性与可观测**
+**P2——跨平台**
 
-6. 审计查询 UI（谁在什么时候读了谁的什么）；
-7. 会话导出：把某工作区的会话导出成 markdown 写进它自己的 world（现在得手写脚本）；
-8. 挂载来源校验：拒绝挂载到别的工区锚点内部（避免递归/遮蔽）；
-9. commit 冲突策略：锚点文件被外部改过时怎么办（现在直接覆盖）。
-
-**P3——跨平台**
-
-10. POSIX 适配：大小写敏感、无盘符、`/` 根路径边界；
-11. runner 接上平台沙箱（Windows 走 ACL，Linux 走 namespace）。
+9. POSIX 适配：大小写敏感、无盘符、`/` 根路径边界；
+10. runner 接上平台沙箱（Windows 走 ACL，Linux 走 namespace）。
 
 ---
 

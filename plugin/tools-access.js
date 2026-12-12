@@ -15,6 +15,7 @@
  */
 
 import { describeCaller } from '../lib/session-access.js'
+import { assertObjectParameters } from '../lib/tool-schema.js'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -63,23 +64,31 @@ export const inject = ['tools']
  * @returns {void}
  */
 export function apply(ctx) {
-  ctx.tools.register({
+  const register = (definition) => {
+    assertObjectParameters(definition.name, definition.parameters)
+    ctx.tools.register(definition)
+  }
+
+  register({
     name: 'workspace_access',
     description: 'Change how the current workspace may write: mode=read makes every write through the filesystem fail while reads keep working (free), mode=write restores the base level or asks the user if that would exceed it. A switch is temporary and unwinds when this turn ends.',
     parameters: {
-      mode: {
-        type: 'string',
-        enum: ['read', 'write'],
-        description: 'read = refuse writes in this workspace; write = go back towards the base level, asking the user if that exceeds it.',
-      },
-      action: {
-        type: 'string',
-        enum: ['set', 'revert'],
-        description: 'set (default) applies mode; revert unwinds the newest temporary switch whatever it was.',
-      },
-      reason: {
-        type: 'string',
-        description: 'Why the switch is needed; shown in the approval prompt and the audit log.',
+      type: 'object',
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['read', 'write'],
+          description: 'read = refuse writes in this workspace; write = go back towards the base level, asking the user if that exceeds it.',
+        },
+        action: {
+          type: 'string',
+          enum: ['set', 'revert'],
+          description: 'set (default) applies mode; revert unwinds the newest temporary switch whatever it was.',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the switch is needed; shown in the approval prompt and the audit log.',
+        },
       },
     },
     output: TEXT_OUTPUT,

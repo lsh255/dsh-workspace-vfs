@@ -16,34 +16,26 @@ document, not a directory the agent can walk freely.
 | `read` / `write` / `edit` / `apply_patch` | ✅ 完全隔离 | 走 `ctx.fs`，授权矩阵与 overlay 全部生效 |
 | `listDir` / `stat` / 目录浏览 | ✅ 完全隔离 | 未授权 = 不存在（`no such file`），不是拒绝 |
 | 会话历史（`session_search` 等 5 个工具） | ✅ 隔离 | 与文件用同一张矩阵（见下文「Session history」） |
-| **`glob` / `grep`** | ❌ **不完全隔离** | 见下 |
+| `glob` / `grep` | ✅ 完全隔离 | 本插件的虚拟实现，按 agent scope 注册，遮蔽 preset 的宿主 ripgrep |
 | `bash` / `pwsh` / `run_code` | ❌ 宿主 | 刻意保留，见「Honest limits」 |
 
-### `glob` / `grep` 是**不完全隔离**的
+### `glob` / `grep` 为什么能隔离
 
-这两个工具由 **agent preset** 在**每个会话的 scope** 里注册，直接调用宿主
-ripgrep。插件无法替换它们，原因是 DSH 的注册规则：
+这两个工具由 agent preset 在**会话 scope** 里注册；DSH 的规则是
+**scoped 工具遮蔽全局**，所以只在全局层注册的实现永远轮不到。
 
-> 注册是全局或调用方 agent scope。**Scoped tools shadow globals**；
-> 同一层内重名会失败。
+本插件因此监听 `agent/created`，用 `agent.ctx.tools.register` 把虚拟实现注册进
+**每个 agent 自己的 scope**：它比 preset 那层更近，按「近者遮蔽」生效，并随
+agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同一套路径解析、
+授权矩阵和只读规则。
 
-- profile patch 停用的是**宿主层**的 `tool-fs-search`（确实停了）；
-- preset 又在**会话 scope** 里插了一份，profile patch 够不到；
-- 本插件注册的 `glob`/`grep` 落在全局层，被会话 scope 的那份**遮蔽**。
+于是子工作区里 `glob`/`grep`：
 
-因此在本插件启用后：
+- 只能看到本世界的 overlay 与已授权视图，读不到父工作区的字节；
+- 返回**世界内相对路径**，而不是宿主绝对路径（宿主路径喂不回 `ctx.fs`）；
+- `path: '..'` 之类的越界会夹到世界根，不会跑到锚点外面。
 
-- 在**子工作区**里执行 `grep -r D:\work\parent`（或 `glob **/*` 指向父目录）
-  **仍然能读到父工作区的内容**；
-- 它们返回的是**绝对宿主路径**，而这正是内置实现的标志——本插件的实现只返回相对路径。
-
-这是已知缺口，不是配置错误。彻底修好只有两条路，都要动宿主侧：
-
-1. 让 preset 引用本插件的实现（改 `dsh-web-app/presets/cordis.patch.yml`）；
-2. 在 agent 创建时拿到 `agent.ctx`，用 per-session scope 注册去覆盖 preset 的。
-
-**在修好之前，请不要把「子工作区看不到父工作区」当作安全边界来依赖** ——
-它只对读写与列目录成立。
+`bash`/`pwsh`/`run_code` 仍是宿主进程，见「Honest limits」。
 
 ## What it does
 
@@ -296,10 +288,11 @@ every host-side module.
 
 ## Honest limits
 
-* **`glob` and `grep` are not isolated.** See 隔离边界 above: the agent preset
-  owns them in a per-session scope and shadows this package's global
-  registration. Their output is host absolute paths and they can walk into a
-  parent workspace.
+* **`glob`/`grep` are replaced by name, inside each agent's scope.** Two edges
+  remain: an agent that already existed before this plugin loaded keeps the
+  preset's registration (a reload edge, not a normal start), and a preset that
+  ships a *different* `glob`/`grep` implementation is shadowed too — the
+  package replaces the names, it does not chain to whatever it replaced.
 * A plugin that calls `node:fs` directly bypasses `ctx.fs` and is not
   intercepted. That is recorded in the audit log when it is visible at all;
   see the design note on soft enforcement.
@@ -327,7 +320,7 @@ every host-side module.
 
 ## Tests
 
-105 assertions, no framework:
+127 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain
@@ -336,5 +329,7 @@ node test/runner.mjs    # controlled runner
 node test/smoke.mjs     # service + ctx.fs integration, access enforcement
 node test/session.mjs   # session-access policy, plugin shape, and every
                         # tool's execute() against the real result shapes
+node test/search.mjs    # glob/grep: per-agent scope registration and execute()
+node test/schema.mjs    # every tool's parameters are a JSON Schema object root
 node test/client.mjs    # client bundle shape
 ```

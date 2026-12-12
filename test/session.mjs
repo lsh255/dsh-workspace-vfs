@@ -225,12 +225,12 @@ await test('every registered tool declares a name, parameters, output and execut
   for (const definition of registered) {
     assert.equal(typeof definition.name, 'string')
     assert.equal(typeof definition.description, 'string')
-    assert.equal(typeof definition.parameters, 'object')
+    assert.equal(definition.parameters.type, 'object', definition.name + ' parameters must be a JSON Schema object root')
     assert.equal(typeof definition.output.schema, 'object')
     assert.equal(typeof definition.output.render, 'function')
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.timeoutMs, 'number')
-    for (const [key, spec] of Object.entries(definition.parameters)) {
+    for (const [key, spec] of Object.entries(definition.parameters.properties)) {
       assert.equal(typeof spec.type, 'string', definition.name + '.' + key + ' has no type')
     }
   }

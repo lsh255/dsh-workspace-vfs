@@ -217,6 +217,8 @@ const host = !isNew || physical
 
 | 现象 | 原因 | 修法 |
 | --- | --- | --- |
+| 任意一轮都报 `Invalid schema for function` | 某工具 `parameters` 是裸属性表，raw register 不校验 | 改成 JSON Schema object root（§15） |
+| `glob`/`grep` 注册了却没生效 | preset 在会话 scope 注册同名工具，**scoped 遮蔽全局** | 监听 `agent/created`，用 `agent.ctx.tools.register` 进 agent scope（§14） |
 | `Cannot read properties of undefined (reading 'header')`|`traceSession()`的`target`是 SessionRecord，不是 lineage 节点 |`trace.target.header.id`，只有 descendants 才有嵌套 `session` |
 | `ERR_UNSUPPORTED_ESM_URL_SCHEME: protocol 'c:'`| Windows 绝对路径直接当 import specifier | 用`file:///C:/…` |
 | `status`误报 stale | 字节比较 |`sameBlock()` 语义比较 |
@@ -254,3 +256,95 @@ const host = !isNew || physical
   我们的托管块原样保留、`!!js` 和注释都在；
 - **重复注册同一个 service / 同名工具**才会炸（`service "fs" has been registered`、`tool already registered`）；
 - 所以：自己的块要幂等、只写自己标记区间内、并且**改动还是走离线**。
+
+---
+
+## 14. 注册了却没生效：scoped 工具遮蔽全局
+
+**现象**：插件启用、日志也没报错，但模型调用 `glob`/`grep` 时拿到的是宿主 ripgrep
+的输出：绝对宿主路径、能列到父工作区、`path` 参数接受真实磁盘目录。
+
+**原因**：`tool-fs-search` 由 **agent preset** 在**会话 scope** 里实例化，而 DSH 的
+工具表是分层的：
+
+> 注册是全局或调用方 agent scope。**Scoped tools shadow globals**；同一层内重名会失败。
+
+全局层那份永远排在 preset 层后面。而 `tools.register` 的 try/catch 会把"被遮住"
+伪装成"注册成功"——注册确实成功了，只是没人调用。
+
+**修法**：在 agent 创建时注册进 agent 自己的 scope：
+
+~~~js
+ctx.on('agent/created', ({ agent }) => {
+  agent.ctx.tools.register(globDefinition)
+  agent.ctx.tools.register(grepDefinition)
+})
+~~~
+
+`agent.ctx` 是 cordis 的 traceable 服务代理：服务方法里的 `this.ctx` 会重绑到
+**访问点**，所以 `tools.register` 读到的 scope 就是该 agent；注册由 agent ctx 的
+effect 拥有，agent 销毁即注销。agent 层比 preset 层更近，按「近者遮蔽」胜出。
+
+**证据**（离线，不用重启 DSH）：把打包的 cordis + dsh-scope 从 `app.asar` 取出来，
+用 `createScope(root, agent)` 造一个 agent scope，再经 scoped ctx 调一个记录
+`scopeOf(this.ctx)` 的服务——全局调用报 `undefined`，scoped 调用报 agent；
+`agent/created` 也能送达全局监听。
+
+**教训**：
+
+1. **"注册成功"不等于"会被调用"**——分层注册表要先问清"哪一层赢"；
+2. 修这类遮蔽先做**最小 scope probe**（十几行 cordis），比改插件 + 重启试快得多；
+3. 遮蔽是整名替换：别的 preset 自带同名工具也会被盖住，不会链回原实现。
+
+---
+
+## 15. 裸参数表 = 每个回合都 400（2026-12-12 事故）
+
+**现象**：重启后任意一轮对话（哪怕和插件无关）直接失败：
+
+~~~
+本轮运行失败 invalid schema for function 'glob': at '/pattern':
+{"type":"string","required":true,"description":"Glob pattern, e.g. **/*.ts."}
+is not of type "string"
+~~~
+
+**原因**：`ctx.tools.register()` 只校验 `output.schema`，**`parameters` 原样发给模型 API**
+（dsh-tools 的 `register()`）。裸属性表 `{ pattern: { type: 'string', required: true } }`
+是 `defineTool()` 的输入格式——它内部调 `parameterSchemaSpecToJsonSchema()` 转成
+object root；手写 `parameters` 再 raw register，线上就是一张没有 `type` 的"schema"。
+API 拒绝**整份请求**，于是症状是"每一轮都坏"，而不是那一个工具坏。
+
+属性名撞上 JSON Schema 关键字会更糟：`pattern`、`description` 这类名字会被当成
+schema 关键字，报错变成 `… is not of type "string"`；没撞名的裸表在部分 API 行为下
+侥幸能过，所以这个缺陷在本仓库里存活了好几天（会话工具一直那样写）。
+
+参考：https://dshdocs.com/troubleshooting/invalid-schema-for-function/
+
+**修法**：
+
+~~~js
+parameters: {
+  type: 'object',
+  properties: {
+    pattern: { type: 'string', description: '…' },
+    path: { type: 'string', description: '…' },
+  },
+  required: ['pattern'],          // 每个属性的 required:true 提到这里
+}
+~~~
+
+- `lib/tool-schema.js` 的 `assertObjectParameters()` 在注册前做结构校验：坏 schema 让
+  **本插件这一行**加载即失败，而不是污染之后的每一个请求；
+- `test/schema.mjs` 对 8 个工具做形状断言（object root / required 提升 / 属性类型 / JSON 往返）；
+- `test/session.mjs` 的插件形状断言同步改成 object root。
+
+**恢复**（如果已经踩到）：退出 DSH，把 profile patch 里本插件的行去掉
+（`node tools/profile-patch.mjs disable`，或用 `cordis.patch.yml.bak-*` 回滚），再启动。
+不需要卸载重装 DSH——重装只会把 profile patch 里的块丢掉，插件包本身没坏。
+
+**教训**：
+
+1. **工具参数不是"随便一个对象"**——raw register 必须给 JSON Schema object root；
+2. 报错只点名一个函数，但坏的是**整个请求**，所以排查时要把"这次新变可见的工具"列出来；
+3. 失败要尽量落在**加载期**（校验 + 测试），不能落到线上；一个第三方插件的 schema
+   能让所有会话都起不来。

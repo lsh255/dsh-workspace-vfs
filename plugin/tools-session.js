@@ -14,6 +14,7 @@
  */
 
 import { describeCaller, readableCwdsOf, verdictFor } from '../lib/session-access.js'
+import { assertObjectParameters } from '../lib/tool-schema.js'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -113,15 +114,24 @@ export const inject = ['tools', 'sessionQuery']
  * @returns {void}
  */
 export function apply(ctx) {
-  ctx.tools.register({
+  const register = (definition) => {
+    assertObjectParameters(definition.name, definition.parameters)
+    ctx.tools.register(definition)
+  }
+
+  register({
     name: 'session_search',
     description: 'Search prior sessions the caller workspace may read.',
     parameters: {
-      query: { type: 'string', required: true, description: 'Literal full-text query over prior session history.' },
-      session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional session ids to include.' },
-      created_at_from: { type: 'string', description: 'Inclusive ISO 8601 lower bound on session creation.' },
-      created_at_to: { type: 'string', description: 'Inclusive ISO 8601 upper bound on session creation.' },
-      availability: { type: 'array', items: { type: 'string', enum: ['live', 'persisted'] }, description: 'Require a source availability.' },
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Literal full-text query over prior session history.' },
+        session_ids: { type: 'array', items: { type: 'string' }, description: 'Optional session ids to include.' },
+        created_at_from: { type: 'string', description: 'Inclusive ISO 8601 lower bound on session creation.' },
+        created_at_to: { type: 'string', description: 'Inclusive ISO 8601 upper bound on session creation.' },
+        availability: { type: 'array', items: { type: 'string', enum: ['live', 'persisted'] }, description: 'Require a source availability.' },
+      },
+      required: ['query'],
     },
     output: TEXT_OUTPUT,
     timeoutMs: 30000,
@@ -158,16 +168,20 @@ export function apply(ctx) {
     },
   })
 
-  ctx.tools.register({
+  register({
     name: 'session_event_search',
     description: 'Search events inside one session the caller workspace may read.',
     parameters: {
-      session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
-      query: { type: 'string', required: true, description: 'Literal full-text query over the target session.' },
-      seq_from: { type: 'integer', description: 'Inclusive event sequence lower bound.' },
-      seq_to: { type: 'integer', description: 'Inclusive event sequence upper bound.' },
-      event_types: { type: 'array', items: { type: 'string' }, description: 'Event types to include.' },
-      surfaces: { type: 'array', items: { type: 'string', enum: ['current', 'shadowed', 'log-only'] }, description: 'Event surfaces to include.' },
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
+        query: { type: 'string', description: 'Literal full-text query over the target session.' },
+        seq_from: { type: 'integer', description: 'Inclusive event sequence lower bound.' },
+        seq_to: { type: 'integer', description: 'Inclusive event sequence upper bound.' },
+        event_types: { type: 'array', items: { type: 'string' }, description: 'Event types to include.' },
+        surfaces: { type: 'array', items: { type: 'string', enum: ['current', 'shadowed', 'log-only'] }, description: 'Event surfaces to include.' },
+      },
+      required: ['query'],
     },
     output: TEXT_OUTPUT,
     timeoutMs: 30000,
@@ -206,11 +220,14 @@ export function apply(ctx) {
     },
   })
 
-  ctx.tools.register({
+  register({
     name: 'session_trace',
     description: 'Read the lineage of one session the caller workspace may read.',
     parameters: {
-      session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
+      },
     },
     output: TEXT_OUTPUT,
     timeoutMs: 30000,
@@ -255,12 +272,16 @@ export function apply(ctx) {
     },
   })
 
-  ctx.tools.register({
+  register({
     name: 'session_event_trace',
     description: 'Read replacements and relationships of one event in a session the caller workspace may read.',
     parameters: {
-      session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
-      seq: { type: 'integer', required: true, description: 'Target event sequence number.' },
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
+        seq: { type: 'integer', description: 'Target event sequence number.' },
+      },
+      required: ['seq'],
     },
     output: TEXT_OUTPUT,
     timeoutMs: 30000,
@@ -283,14 +304,18 @@ export function apply(ctx) {
     },
   })
 
-  ctx.tools.register({
+  register({
     name: 'session_event_read',
     description: 'Read one full event and optional neighbors from a session the caller workspace may read.',
     parameters: {
-      session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
-      seq: { type: 'integer', required: true, description: 'Target event sequence number.' },
-      before: { type: 'integer', description: 'Number of preceding raw events to include.' },
-      after: { type: 'integer', description: 'Number of following raw events to include.' },
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
+        seq: { type: 'integer', description: 'Target event sequence number.' },
+        before: { type: 'integer', description: 'Number of preceding raw events to include.' },
+        after: { type: 'integer', description: 'Number of following raw events to include.' },
+      },
+      required: ['seq'],
     },
     output: TEXT_OUTPUT,
     timeoutMs: 30000,
