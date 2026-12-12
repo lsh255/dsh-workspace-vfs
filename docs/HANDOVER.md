@@ -87,6 +87,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 | glob/grep 缺口 | **已修**：监听 `agent/created`，用 `agent.ctx.tools.register` 注册进 agent scope；全局注册只当兜底 | scoped 遮蔽全局，只有 agent 层比 preset 层更近（PITFALLS §14，ARCHITECTURE §14.1） |
 | 工具 `parameters` | **一律 JSON Schema object root**（`type:'object'` + `properties` + 根级 `required` 数组）；`lib/tool-schema.js` 注册前断言 | raw register 不校验、原样上线，裸属性表会让**每个回合**400（PITFALLS §15） |
 | 宿主 provider 替换 | 一律带 `!!js` 闸门 | 事故之后的长记性，见 PITFALLS §2 |
+| 插件的抽象边界 | **World + Execution + Policy** 三层；凭据/资源/消息是"策略"不是新层；`run_code` 刻意不接管 | 六问六答与任务拆解见 [ABSTRACTION.md](ABSTRACTION.md)（`main` 的实现锚点） |
 
 ---
 

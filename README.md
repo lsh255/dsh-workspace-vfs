@@ -313,10 +313,22 @@ every host-side module.
 * A plugin that calls `node:fs` directly bypasses `ctx.fs` and is not
   intercepted. That is recorded in the audit log when it is visible at all;
   see the design note on soft enforcement.
-* The shell, subprocess, pwsh and tool-executor rows are **stock**: the PTC
-  tool runtime spawns `run_code`'s worker through them, and replacing them
-  makes `run_code` fail with `PTC runtime bootstrap is unavailable`. Commands
-  therefore run on the host, not in the virtual world.
+* **`run_code` (PTC) is outside the execution seam — by design.** The plugin
+  replaces `ctx.fs` and takes over `ctx.shell` so `bash`/`pwsh` run inside the
+  workspace world (see [docs/ABSTRACTION.md](docs/ABSTRACTION.md)). It
+  deliberately does **not** replace `ctx.subprocess`: the PTC runtime spawns
+  `run_code`'s worker through it, and replacing it makes `run_code` fail with
+  `PTC runtime bootstrap is unavailable`. Consequences: code executed inside
+  `run_code` runs on the host with the host environment — it is **not** confined
+  by workspace file or command permissions, and an agent can use it to read
+  paths outside its workspace. Every such run is audited with
+  `unconfined: true` and the UI warns about it. **Treat `run_code` as a
+  trusted-code path; do not give it to an agent that must be confined.**
+* The shell seam is still **stock in the current build** (the
+  `workspace-vfs-shell` row is not wired yet), so `bash`/`pwsh` also run on the
+  host until that change lands. The target boundary — shell taken over,
+  `subprocess` left alone, environment allowlisted — is defined in
+  [docs/ABSTRACTION.md](docs/ABSTRACTION.md).
 * The runner is **unconfined** without a sandbox: a child process can write
   outside its scratch directory. Every run is audited with `unconfined: true`
   and the UI warns about it.

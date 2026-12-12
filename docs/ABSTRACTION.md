@@ -1,0 +1,187 @@
+# 抽象边界（dsh-workspace-vfs）
+
+> 这是 `main` 的实现锚点：**插件要做的是一个仿 Mirage 的、对 Agent 做权限隔离的工作区——权限由人决定，子工作区里的 Agent 必须受这些权限约束。**
+>
+> 本文的六条边界决策来自 2026-12-12/13 的问答（§4）。探索性的"工作区即 VM"方向不在这里，见 `arch/workspace-as-vm` 分支的 `WORKSPACE-AS-VM.md`。
+
+---
+
+## 1. 一句话
+
+插件只抽象三层：
+
+| 层 | 回答的问题 | 对应 Mirage dsh 包 |
+| --- | --- | --- |
+| **World（世界）** | 文件从哪来、写到哪去、边界在哪 | mounts + Workspace |
+| **Execution（执行）** | 命令在哪跑、带什么环境、留什么证据 | fs/shell/subprocess provider |
+| **Policy（策略）** | 谁能做什么、如何逐级收窄 | profiles + approval bridge |
+
+**Agent 碰宿主的每一条缝，要么被这三层接管，要么在 README 里明确标"未隔离"**（advisory），不允许默认状态含糊。
+
+---
+
+## 2. 判据（施工前先过这五条）
+
+1. **可强制才叫边界**：内核/OS 能强制（ACL、Job object、namespace、进程环境）才算；只能"约定"的必须标 advisory。
+2. **权限取交集**：`DSH 权限 preset ∩ 工作区基线 ∩ 会话策略`，任何一层都不能放大另一层。
+3. **只收窄不放大**：子工作区 ≤ 父工作区；会话 ≤ 工作区；Agent 临时降权自由，升权要人批准（access chain 已有）。
+4. **人定权限**：工作区基线由人设置；Agent 只能通过受审计的通道申请。
+5. **状态与执行同源**：文件、命令、溢出都解析到**同一个 World**；不允许一条缝绕开世界。
+
+---
+
+## 3. 与 Mirage dsh 包的对照（读源码后的结论）
+
+Mirage 的 `typescript/packages/dsh` 是一层很薄的适配器，把 `mirage-core` 的 `Workspace` 接到 DSH provider seam 上；它的抽象只覆盖**文件 + 命令 + 溢出**。
+
+| 维度 | Mirage dsh 包 | 本插件 |
+| --- | --- | --- |
+| 世界 | VFS 挂载表（ram/s3/slack/redis…），每挂载带 config | **宿主目录 + overlay + 挂载**（read/overlay），不引入 VFS 注册表 |
+| 命令 | 虚拟 shell + 虚拟 CLI（git/slack/ntn）+ 机器路由（monty/quickjs/docker/k8s/e2b/ssh） | **真二进制 + 约束**（scratch、env 白名单、超时、审计、P1 沙箱），不重写 POSIX |
+| 策略 | profile：命令 `allow/ask/deny`、路径 `hide/show`、policy scripts | **DSH 权限 preset 是上限 + 工作区策略只能收窄**（交集）；会话可再收窄 |
+| 凭据 | 藏在各 VFS 的 config / env 解析里 | **执行缝 env allowlist + 挂载 config 显式注入**；不做独立 secrets 平面 |
+| 溢出 | workspace-backed spill store | 已有（落进工作区） |
+| 消息 | 不涉及 | 保持现有**会话读矩阵**，不做消息写隔离 |
+| 资源 | 不涉及 | 只做**进程 / 磁盘上限**，不做完整计量 UI |
+| 远端 | Mirage server + client | 不做（未来可选） |
+
+**Mirage 没有做消息、资源、独立凭据平面**；这三项在本插件里也不是新的"层"，而是策略落在已有缝上的结果（见 §5）。
+
+---
+
+## 4. 三个核心抽象
+
+### 4.1 World —— 世界
+
+**职责**：把"工作区"定义成一个可寻址、可写、可提交的边界。
+
+| 概念 | 含义 | 现状 |
+| --- | --- | --- |
+| `anchor` | 工作区的宿主目录（唯一寻址） | ✅ `lib/store.js` / `index.js` |
+| `overlay` | 虚拟写层（真实磁盘只有 commit 才变） | ✅ `lib/overlay.js` |
+| `mounts` | 挂载点 → 宿主目录，`mode: read \| overlay` | ✅ `lib/vfs.js` |
+| `commit` / `discard` | 写回锚点 / 丢弃写层 | ✅ |
+| **passthrough** | 显式"直通磁盘"工作区（原 `host:true`） | ◐ 语义在，类型/UI 未显式化（P0-4） |
+| 边界 | **挂载表 + 工作区表就是边界**；不读 DSH 的 workspaceRoot | ✅ |
+
+**接口形态（目标）**：`worldFor(wsId)`、`resolve(path, cwd)`、`listDir/stat/readText/writeText/...`、`commit/discard`、`mounts` 的增删与模式。延续现有 `ctx.fs` 替换方式，不新增对外服务。
+
+### 4.2 Execution —— 执行
+
+**职责**：命令在哪里跑、带什么环境、留下什么证据。
+
+| 缝 | 接管 | 说明 |
+| --- | --- | --- |
+| `ctx.shell` | ✅ **接管**（P0-1） | bash/pwsh 进入工作区：cwd 映射、env allowlist、scratch 物化、结果回写 overlay、超时/回收、审计 |
+| `ctx.subprocess` | ❌ **不接管** | PTC（`run_code`）通过它起 worker；接管会破坏 PTC。保持宿主，但**每条记录标 `unconfined: true`**，README 明示（见 §8） |
+| `ctx.fs` | ✅ 已接管 | 文件读写/目录/通配/搜索 |
+| `spill` | ✅ 已接管 | 大结果落进工作区 |
+| 沙箱 | ◐ P1 | Windows：Job object + restricted token + ACL；Linux：namespace + cgroup |
+
+**已有半成品**：`plugin/shell.js`（虚拟 shell：内建命令走 overlay、白名单二进制走 runner）、`lib/runner.js`（scratch 物化、`scrubbedEnv` 只保留安全变量、只回写 overlay、`unconfined` 审计）。**缺的是接线**（托管块没有 `workspace-vfs-shell` 行）。
+
+### 4.3 Policy —— 策略
+
+**职责**：人定权限，Agent 只能被收窄。
+
+```
+DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
+  ∩ 工作区基线（人设置：命令 deny/allow 子集、路径 hide、挂载 mode）
+    ∩ 会话策略（可选，只能再收窄）
+```
+
+| 能力 | 现状 | 目标 |
+| --- | --- | --- |
+| 跨工作区读授权（grants） | ✅ | 保留 |
+| 工作区访问链（access） | ✅ base 天花板 + 临时降权 | 保留，作为策略的一个维度 |
+| 升权审批 | ✅ `ctx.approval` | 保留 |
+| 命令策略（allow/ask/deny） | ❌ | P0-3：工作区基线（收窄语义） |
+| 路径 hide/show | ❌ | P0-3：隐藏即"不存在"，不是"拒绝" |
+| 会话级收窄 | ❌ | P1（先工作区基线） |
+| 决策账本 | ❌ | P1（借 Mirage：无 approval 时 pending + answer） |
+
+---
+
+## 5. 三个策略（不是独立抽象）
+
+| 域 | 决策 | 落地方式 |
+| --- | --- | --- |
+| **凭据** | `env allowlist + 挂载 config 显式注入` | 执行缝的 env 策略：默认不继承宿主密钥；`KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL/AUTH` 一律过滤；需要的凭据通过工作区/挂载配置显式给入。**不做独立 secrets 平面**（P0 先做 allowlist） |
+| **资源** | `只做进程 / 磁盘上限` | 执行缝：进程数、超时、内存/CPU（P1 Job object）；World：overlay 字节/文件数配额。不做完整计量 UI |
+| **消息** | `保持现有读矩阵` | 会话工具按 grants 授权（读）。不做写隔离/引用/委托（超出本插件范围） |
+
+---
+
+## 6. 六条边界决策（问答结论）
+
+| # | 问题 | 决策 | 影响 |
+| --- | --- | --- | --- |
+| Q1 | 执行缝先接管到哪一层 | **先接管 shell（bash/pwsh），subprocess 保留宿主并显式标 `unconfined`；README 写明 PTC 问题** | P0-1；run_code 的缺口有文档、有审计标记 |
+| Q2 | 授权单元 | **工作区基线 + 会话可收窄** | 策略对象先落工作区；会话级是"只能更窄"的覆盖 |
+| Q3 | 策略表达与 DSH 的关系 | **DSH 权限 preset 是上限；工作区策略只能收窄（交集）** | 不另造一套权限体系；工作区策略是"减法文档" |
+| Q4 | 凭据 | **执行缝 env allowlist + 挂载 config 显式注入** | 不做 secrets 平面；默认不继承宿主密钥 |
+| Q5 | 消息与资源 | **消息保持读矩阵；资源只做进程/磁盘上限** | 不扩消息域；资源是执行缝与 World 的上限 |
+| Q6 | host:true 与沙箱顺序 | **host:true 收敛为显式 passthrough 并 UI 标注；先接线，沙箱随后** | P0-4；P1 沙箱 |
+
+---
+
+## 7. 缝清单（Agent 能碰宿主的路径）
+
+| 缝 | 谁接管 | 现状 | 目标 |
+| --- | --- | --- | --- |
+| 文件读写/目录/搜索 | World + `ctx.fs` | ✅ | `passthrough` 显式化 |
+| bash / pwsh | Execution（shell） | ◐ 半成品未接线 | P0-1 接线 |
+| run_code（PTC） | **不接管** | ❌ 宿主 | 审计 + UI 标 `unconfined`，README 写明 |
+| 环境变量 / 凭据 | Execution（env 策略） | ❌ 继承宿主 | P0-2 env allowlist |
+| 会话/消息 | Policy（读矩阵） | ◐ 只读授权 | 保持，不扩 |
+| 溢出结果 | World（spill） | ✅ | 保持 |
+| 网络（web/MCP） | 不在本插件 | ❌ | **非目标**：由 DSH 侧策略负责，这里只声明 |
+| 资源（进程/磁盘） | Execution + World | ❌ | P1 上限 |
+
+---
+
+## 8. 非目标
+
+- 不重写 POSIX shell、不实现 Mirage 式虚拟 CLI（我们的世界是宿主目录，跑真二进制 + 约束即可）。
+- 不引入 VFS 注册表（不接 S3/Slack 等后端）。
+- 不做机器路由 / 远端 Mirage server。
+- 不做独立 secrets 平面、消息写隔离、完整资源计量 UI。
+- 不接管 `ctx.subprocess`（PTC 依赖它；见 Q1）。
+- 不做网络边界（声明为 DSH 侧职责）。
+
+---
+
+## 9. 任务拆解
+
+### P0（把边界变成强制）
+
+| ID | 任务 | 涉及 | 验收 |
+| --- | --- | --- | --- |
+| **P0-1** | **shell 接线**：`workspace-vfs-shell` 进托管块；bash/pwsh 走工作区执行器（cwd 映射、scratch 物化、结果回写 overlay、超时/回收、审计） | `plugin/shell.js`、`lib/runner.js`、`tools/patch-block.mjs`、托管块 | 在子工作区执行 `cat`/`echo` 只看到本世界；磁盘不出现 scratch 残留；审计有记录；PTC（run_code）保持宿主且标 `unconfined` |
+| **P0-2** | **env 策略**：执行器默认只传安全变量；`KEY/TOKEN/SECRET/...` 过滤；工作区/挂载 config 可显式注入 | `lib/runner.js`、`plugin/shell.js`、配置 schema | 子进程 `env` 里看不到宿主 API key；显式注入的变量可见 |
+| **P0-3** | **工作区策略基线**：命令 `deny/allow` 子集、路径 `hide`（隐藏即不存在）、挂载 mode 收窄；与 DSH preset 取交集 | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js` | 策略只能收窄：给 `deny: [rm]` 后 `rm` 在该工作区被拒；`hide` 路径 `stat` 返回不存在；DSH preset 拒绝时工作区策略不能放行 |
+| **P0-4** | **passthrough 显式化**：`host:true` → `kind: 'passthrough'`；UI 标注；行为与虚拟工作区在同一张表里可区分 | `index.js`、`client.js`、`routes.js` | `/state` 明确标 kind；UI 有标识；旧数据迁移兼容 |
+| **P0-5** | **文档与审计**：README 写明 PTC/unconfined 缺口；审计字段补齐（unconfined、policy deny、hide 命中） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；审计可按工作区查询 |
+
+### P1
+
+| ID | 任务 | 验收 |
+| --- | --- | --- |
+| P1-1 | Windows 沙箱（Job object + restricted token + ACL），Linux namespace/cgroup | 子进程只能写 scratch/overlay 映射区，越界写被内核拒绝 |
+| P1-2 | 资源上限：进程数/超时/内存、overlay 配额 | 超限启动/写入被拒，`/state` 显示用量 |
+| P1-3 | 会话级策略收窄（Q2 的"收窄"部分）+ 决策账本（pending/answer） | 会话策略不能比工作区宽；ask 无 approval 时 pending 可答 |
+| P1-4 | 挂载 config 显式注入凭据（Q4 的后半） | 凭据只在挂载内可见，审计可追踪 |
+
+### P2
+
+- 远端世界（Mirage server 类比）可行性评估。
+- 消息写隔离/引用（若产品需要）。
+- 完整计量与成本归因 UI。
+
+---
+
+## 10. 开放问题
+
+1. `run_code` 长期是否要做兼容层把 PTC 也纳入世界（当前明确不做，只标 unconfined）？
+2. Windows 优先还是 Linux 优先（沙箱实现差异大）？
+3. `passthrough` 工作区是否允许再挂载子目录、以及权限如何处理（当前未定）？
