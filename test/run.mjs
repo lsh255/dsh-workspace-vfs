@@ -7,6 +7,7 @@ import { normalizeVPath, toVirtual, toHost, isInsideVPath } from '../lib/paths.j
 import { canRead, grantRead, revokeRead, applyParentDefault, normalizeGrants } from '../lib/grants.js'
 import { Overlay, encodeSegment, decodeSegment } from '../lib/overlay.js'
 import { Quota } from '../lib/quota.js'
+import { mountEnvKeys, normalizeMountEnv, parseMountEnvText } from '../lib/mount-env.js'
 import { Store, normalizeTable } from '../lib/store.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
@@ -221,6 +222,17 @@ await test('the quota counts overlay bytes and refuses a write that would cross 
   try { await quota.check('q', 3) } catch (error) { caught = error }
   assert.equal(caught.code, 'ENOSPC')
   assert.match(caught.message, /overlay quota exceeded/)
+})
+
+console.log('mount credentials')
+
+await test('mount credentials are validated and only their keys are exportable', async () => {
+  const env = normalizeMountEnv({ TOKEN: ' abc ', BAD: 1, '1X': 'v', EMPTY: '  ', LONG: 'x'.repeat(5000) })
+  assert.deepEqual(env, { TOKEN: 'abc' })
+  assert.deepEqual(mountEnvKeys({ B: '1', A: '2' }), ['A', 'B'])
+  const parsed = parseMountEnvText('A=1; B=2\n# comment\nbadline')
+  assert.deepEqual(parsed.env, { A: '1', B: '2' })
+  assert.deepEqual(parsed.invalid, ['badline'])
 })
 
 console.log('access chain')

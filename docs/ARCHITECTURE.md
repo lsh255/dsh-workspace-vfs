@@ -303,16 +303,16 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
-| `test/run.mjs` | 34 | paths / grants / overlay / vfs / store（含 kind 迁移）/ **overlay 配额** / 对账 / 访问链策略 / 托管块语义比较 |
+| `test/run.mjs` | 35 | paths / grants / overlay / vfs / store（含 kind 迁移）/ **overlay 配额** / **挂载凭据校验** / 对账 / 访问链策略 / 托管块语义比较 |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
 | `test/runner.mjs` | 16 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、denial 与 runnerFailed 分类、**并发上限**、审计） |
-| `test/smoke.mjs` | 33 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 + **配额** + **会话收窄/账本** |
+| `test/smoke.mjs` | 34 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 + **配额** + **会话收窄/账本** + **挂载凭据注入** |
 | `test/policy.mjs` | 12 | 命令前缀/通配匹配、allow 交集、隐藏路径 glob 与祖先、继承折叠、隐藏视图、影响预览 |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 13 | 10 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **170** | 无框架，纯 `node:assert` |
+| 合计 | **172** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
@@ -439,23 +439,31 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   `switchAccess`（by user，仍只活到该会话回合结束）。审计 `ledger-recorded` / `ledger-answered`。
 - **边界**：会话帧与账本都是内存态，重启即清；它们只影响 `ctx.fs` / `ctx.shell`，`run_code` 不在其中。
 
+### 14.8 挂载凭据（P1-4）
+
+- 每个 mount 可带 `env`（名称合法、值 ≤4KB、最多 50 条）。**只在命令的 runner cwd 落在
+  `/mnt/<name>` 子树内**时由 `mountEnvFor` 合并进子进程环境；它不进入宿主 allowlist，也不写 overlay。
+- 凭据是 **write-only**：`/state` 的 mount 只返回 `envKeys`（不返回值）；保存时省略 `env` 表示保持
+  现有，显式 `{}` 表示清除。UI 在权限面板每个挂载下给 "KEY=VALUE" 输入 + 清除按钮。
+- **审计只记键名**：`runner-run` 带 `credentialKeys` 与 `mountId`，值绝不会进 audit.log。
+- 随挂载配置持久化（`workspaces.json`）；`run_code`（PTC）不在注入范围。
+
 ---
 
 ## 15. 路线图
 
 **已完成（2026-12-13）**：P0-1 shell 接管、P0-2 env allowlist、P0-3 工作区策略、P0-4 passthrough 显式化、
 P0-5 审计；P1-1 沙箱（借 `ctx.sandbox`）；P1-2 资源约束（overlay 配额 + runner 并发）；
-P1-3 会话收窄 + 决策账本。
+P1-3 会话收窄 + 决策账本；P1-4 挂载凭据。
 细节见 [HANDOVER §4](HANDOVER.md) 与 [HISTORY](HISTORY.md)。
 
 **下一步（按优先级）**
 
 1. **P1-2 尾巴**：Job object 的内存/活动进程数上限（DSH sandbox 不暴露 limit，需 native/FFI）。
-2. **P1-4**：挂载 config 显式注入凭据（凭据只在挂载内可见，审计可追踪）。
-3. **健壮性**：访问链三级（read → write → host，逐级规则已预留）；面板显示临时链历史 + 手动 pop；
+2. **健壮性**：访问链三级（read → write → host，逐级规则已预留）；面板显示临时链历史 + 手动 pop；
    `/diff`、`/grants` 写前 stale 检查；prune 时孤儿 overlay/state 移到 `trash/`；挂载来源校验；
    commit 冲突策略。
-4. **平台**：POSIX 适配（大小写、盘符、`/` 根路径边界）。
+3. **平台**：POSIX 适配（大小写、盘符、`/` 根路径边界）。
 
 ---
 

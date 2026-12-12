@@ -10,6 +10,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { normalizeGrants } from '../lib/grants.js'
 import { joinVPath } from '../lib/paths.js'
+import { mountEnvKeys, normalizeMountEnv } from '../lib/mount-env.js'
 import { commandImpact, emptyPolicy, isHidden, mergeEffective, normalizePolicy, policyChain } from '../lib/policy.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 
@@ -64,17 +65,29 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
-function normalizeMounts(raw) {
+function normalizeMounts(raw, previous = []) {
   if (!Array.isArray(raw)) return []
+  const before = new Map()
+  for (const mount of Array.isArray(previous) ? previous : []) {
+    if (mount !== null && typeof mount === 'object' && typeof mount.id === 'string') before.set(mount.id, mount)
+  }
   const out = []
   for (const item of raw) {
     if (item === null || typeof item !== 'object') continue
     if (typeof item.hostPath !== 'string' || item.hostPath === '') continue
+    const id = typeof item.id === 'string' && item.id !== '' ? item.id : randomUUID()
+    const known = before.get(id)
+    // An omitted `env` keeps the stored credentials; an explicit object
+    // replaces them. Values are write-only: the state route never returns them.
+    const env = item.env === undefined
+      ? normalizeMountEnv(known === undefined ? undefined : known.env)
+      : normalizeMountEnv(item.env)
     out.push({
-      id: typeof item.id === 'string' && item.id !== '' ? item.id : randomUUID(),
+      id,
       name: typeof item.name === 'string' && item.name !== '' ? item.name : (item.hostPath.split(/[\\/]/).pop() ?? 'mount'),
       hostPath: item.hostPath,
       mode: item.mode === 'overlay' ? 'overlay' : 'read',
+      env,
       createdAt: new Date().toISOString(),
     })
   }
@@ -257,7 +270,12 @@ export function apply(ctx) {
           anchor: entry.anchor,
           host: entry.host === true,
           kind: entry.host === true ? 'passthrough' : 'virtual',
-          mounts: entry.mounts ?? [],
+          // Credential values are write-only: the panel gets the key names and
+          // re-submits values explicitly when the human edits them.
+          mounts: (Array.isArray(entry.mounts) ? entry.mounts : []).map(mount => {
+            const { env, ...rest } = mount
+            return { ...rest, envKeys: mountEnvKeys(env) }
+          }),
           grants: normalizeGrants(entry.grants, entry.id),
           access: svc.baseAccessOf(entry.id),
           effectiveAccess: svc.accessOf(entry.id),
@@ -358,8 +376,9 @@ export function apply(ctx) {
       if (req.method === 'POST' && action === '/mounts') {
         const body = await readJson(req)
         const wsId = String(body.workspaceId ?? '')
-        if (svc.store.get(wsId) === undefined) throw new Error('unknown workspace: ' + wsId)
-        await svc.setMounts(wsId, normalizeMounts(body.mounts))
+        const entry = svc.store.get(wsId)
+        if (entry === undefined) throw new Error('unknown workspace: ' + wsId)
+        await svc.setMounts(wsId, normalizeMounts(body.mounts, entry.mounts))
         sendJson(res, 200, { ok: true })
         return
       }

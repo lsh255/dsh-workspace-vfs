@@ -327,6 +327,25 @@ await test('a command denial and an approval request enter the ledger', async ()
   await svc.setPolicy('w-child', {})
 })
 
+await test('a mount injects its credentials only inside that mount', async () => {
+  const { mkdir: mk, writeFile: wf, readFile } = await import('node:fs/promises')
+  const mountDir = join(base, 'mounted-cred')
+  await mk(mountDir, { recursive: true })
+  await wf(join(mountDir, 'readme.txt'), 'm')
+  await svc.setMounts('w-child', [{ id: 'm-cred', name: 'credentials', hostPath: mountDir, mode: 'read', env: { DSH_MOUNT_TOKEN: 'tok-123' } }])
+  const shell = new WorkspaceShell(ctx)
+  const inside = await (await shell.execute(shell.resolve({ command: 'cd /mnt/credentials; node -e "process.stdout.write(String(process.env.DSH_MOUNT_TOKEN))"', workdir: childAnchor }))).result()
+  assert.equal(inside.exitCode, 0, inside.stderr.text)
+  assert.equal(inside.stdout.text, 'tok-123')
+  const outside = await (await shell.execute(shell.resolve({ command: 'node -e "process.stdout.write(String(process.env.DSH_MOUNT_TOKEN))"', workdir: childAnchor }))).result()
+  assert.equal(outside.stdout.text, 'undefined')
+  // The audit records the key, never the value.
+  const auditText = await readFile(svc.audit.file, 'utf8')
+  assert.ok(auditText.includes('"credentialKeys":["DSH_MOUNT_TOKEN"]'))
+  assert.ok(!auditText.includes('tok-123'), 'credential values must not reach the audit log')
+  await svc.setMounts('w-child', [])
+})
+
 console.log('shell executor')
 
 await test('a builtin runs against the workspace world', async () => {

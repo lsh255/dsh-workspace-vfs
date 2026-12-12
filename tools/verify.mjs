@@ -45,6 +45,7 @@ export const REQUIRED_FILES = [
   'lib/policy.js',
   'lib/hidden-world.js',
   'lib/quota.js',
+  'lib/mount-env.js',
   'lib/tool-schema.js',
   'plugin/fs.js',
   'plugin/shell.js',

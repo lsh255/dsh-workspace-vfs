@@ -559,6 +559,8 @@ window.__ModuleLoader__.load({
       const [permBusy, setPermBusy] = useState(false);
       const [permError, setPermError] = useState(null);
       const [permMounts, setPermMounts] = useState([]);
+      const [permMountEnvDrafts, setPermMountEnvDrafts] = useState({});
+      const [permMountEnvClear, setPermMountEnvClear] = useState({});
       const [permCanRead, setPermCanRead] = useState([]);
       const [permReadableBy, setPermReadableBy] = useState([]);
       const [permDiff, setPermDiff] = useState(null);
@@ -855,6 +857,8 @@ window.__ModuleLoader__.load({
                             setPermTarget(view);
                             setPermError(null);
                             setPermDiff(null);
+                            setPermMountEnvDrafts({});
+                            setPermMountEnvClear({});
                           },
                           onPolicy: () => {
                             setPolicyTarget(view);
@@ -1180,12 +1184,40 @@ window.__ModuleLoader__.load({
           .catch((reason) => { setLedgerError(reasonText(reason)); })
           .finally(() => { setLedgerBusy(false); });
       };
+      const parseEnvText = (text) => {
+        const env = {};
+        for (const piece of String(text).split(/[\n;]/)) {
+          const line = piece.trim();
+          if (line === "" || line.startsWith("#")) continue;
+          const eq = line.indexOf("=");
+          if (eq <= 0) continue;
+          const name = line.slice(0, eq).trim();
+          const value = line.slice(eq + 1).trim();
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value === "") continue;
+          env[name] = value;
+        }
+        return env;
+      };
       const savePerms = () => {
         if (permTarget === null || permBusy) return;
         setPermBusy(true);
         setPermError(null);
-        postJson('/dsh-workspace-vfs/mounts', { workspaceId: permTarget.workspaceId, mounts: permMounts })
+        const mountsToSave = permMounts.map((mount) => {
+          if (permMountEnvClear[mount.id] === true) return { ...mount, env: {} };
+          const draft = permMountEnvDrafts[mount.id] ?? "";
+          if (draft.trim() === "") return mount;
+          return { ...mount, env: parseEnvText(draft) };
+        });
+        postJson('/dsh-workspace-vfs/mounts', { workspaceId: permTarget.workspaceId, mounts: mountsToSave })
           .then(() => postJson('/dsh-workspace-vfs/grants', { workspaceId: permTarget.workspaceId, canRead: permCanRead, readableBy: permReadableBy }))
+          .then(() => {
+            setPermMountEnvDrafts({});
+            setPermMountEnvClear({});
+            return fetch('/dsh-workspace-vfs/state').then((response) => response.json()).then((body) => {
+              const row = body !== null && Array.isArray(body.workspaces) ? body.workspaces.find((view) => view.id === permTarget.workspaceId) : undefined;
+              if (row !== undefined && Array.isArray(row.mounts)) setPermMounts(row.mounts);
+            });
+          })
           .then(() => { setNotice('\u5DF2\u4FDD\u5B58\u6302\u8F7D\u4E0E\u6388\u6743'); refreshPermDiff(); })
           .catch((reason) => { setPermError(reasonText(reason)); })
           .finally(() => { setPermBusy(false); });
@@ -1597,13 +1629,24 @@ window.__ModuleLoader__.load({
                 /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: permBusy, onClick: () => addPermMount("read"), children: "\u6302\u8F7D\u76EE\u5F55\uFF08\u53EA\u8BFB\uFF09" }),
                 /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: permBusy, onClick: () => addPermMount("overlay"), children: "\u6302\u8F7D\u76EE\u5F55\uFF08\u8986\u76D6\u5199\uFF09" })
               ] }),
-              permMounts.length === 0 ? null : /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 4 }, children: permMounts.map((mount) => (
-                /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, opacity: 0.85 }, children: [
-                  /* @__PURE__ */ jsx("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: mount.hostPath }),
-                  /* @__PURE__ */ jsx("span", { children: mount.mode === "overlay" ? "\u8986\u76D6\u5199" : "\u53EA\u8BFB" }),
-                  /* @__PURE__ */ jsx("button", { type: "button", style: { border: "none", background: "transparent", cursor: "pointer", color: "inherit" }, onClick: () => setPermMounts((prev) => prev.filter((item) => item.id !== mount.id)), children: "\u00D7" })
+              permMounts.length === 0 ? null : /* @__PURE__ */ jsx("div", { style: { display: "flex", flexDirection: "column", gap: 8 }, children: permMounts.map((mount) => (
+                /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 3, fontSize: 12, opacity: 0.9 }, children: [
+                  /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                    /* @__PURE__ */ jsx("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: mount.hostPath }),
+                    /* @__PURE__ */ jsx("span", { children: mount.mode === "overlay" ? "\u8986\u76D6\u5199" : "\u53EA\u8BFB" }),
+                    /* @__PURE__ */ jsx("button", { type: "button", style: { border: "none", background: "transparent", cursor: "pointer", color: "inherit" }, onClick: () => setPermMounts((prev) => prev.filter((item) => item.id !== mount.id)), children: "\u00D7" })
+                  ] }),
+                  /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6 }, children: [
+                    /* @__PURE__ */ jsx("span", { title: "凭据只在 /mnt/" + String(mount.name ?? "") + " 内的子进程注入", children: "\u51ED\u636E: " + (Array.isArray(mount.envKeys) && mount.envKeys.length > 0 ? mount.envKeys.join(", ") : "\u65E0") }),
+                    /* @__PURE__ */ jsx("input", { style: { flex: 1 }, placeholder: "KEY=VALUE; KEY2=VALUE2（留空=保持；输入=替换）", value: permMountEnvDrafts[mount.id] ?? "", disabled: permBusy, onChange: (event) => {
+                      const next = event.target.value;
+                      setPermMountEnvDrafts((prev) => ({ ...prev, [mount.id]: next }));
+                    } }),
+                    /* @__PURE__ */ jsx("button", { type: "button", style: { border: "none", background: "transparent", cursor: "pointer", color: "inherit" }, onClick: () => setPermMountEnvClear((prev) => ({ ...prev, [mount.id]: true })), children: "\u6E05\u9664" })
+                  ] })
                 ] }, mount.id)
               )) }),
+              /* @__PURE__ */ jsx("p", { className: css.dialogHint, children: "\u6302\u8F7D\u51ED\u636E\u53EA\u5728\u5BF9\u5E94 /mnt/<name> \u5185\u7684\u5B50\u8FDB\u7A0B\u6CE8\u5165；\u72B6\u6001\u63A5\u53E3\u53EA\u8FD4\u56DE\u540D\u79F0\uFF0C\u503C\u4E0D\u56DE\u663E\u3002" }),
               /* @__PURE__ */ jsxs("label", { style: { display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }, children: [
                 /* @__PURE__ */ jsx("span", { children: "\u8C01\u80FD\u8BFB\u6211" }),
                 /* @__PURE__ */ jsx(GrantList, { options: peerChoices, value: permReadableBy, disabled: permBusy, onChange: setPermReadableBy })

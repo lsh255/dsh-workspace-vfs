@@ -219,6 +219,11 @@ export class WorkspaceShell {
           // A virtual workspace narrows the DSH preset to at most
           // `workspace-write`; a passthrough workspace inherits the preset.
           const callMode = passthrough ? requestedMode : narrowestMode(requestedMode, 'workspace-write')
+          const runnerCwd = typeof result.cwd === 'string' && result.cwd !== '' ? result.cwd : owner.vpath
+          // Mount credentials are injected only when the command runs inside
+          // that mount's subtree; the audit gets the keys, never the values.
+          const mountEnv = svc.mountEnvFor(owner.wsId, runnerCwd)
+          const runnerEnv = mountEnv === undefined ? env : { ...env, ...mountEnv.env }
           try {
             const outcome = await svc.runner.run({
               world: view,
@@ -226,12 +231,14 @@ export class WorkspaceShell {
               argv: result.unknown,
               // The line may have `cd`-ed before this stage; run there, not at
               // the request's original working directory.
-              cwd: typeof result.cwd === 'string' && result.cwd !== '' ? result.cwd : owner.vpath,
+              cwd: runnerCwd,
               signal: spec.signal,
               timeoutMs,
-              extraEnv: env,
+              extraEnv: runnerEnv,
               stdin: spec.stdin,
               sandboxMode: callMode,
+              ...(mountEnv === undefined ? {} : { credentialKeys: mountEnv.keys }),
+              ...(mountEnv === undefined ? {} : { mountId: mountEnv.mountId }),
               sessionId: spec.sandboxPolicy !== undefined && spec.sandboxPolicy !== null && typeof spec.sandboxPolicy.sessionId === 'string'
                 ? spec.sandboxPolicy.sessionId
                 : spec.sessionId,

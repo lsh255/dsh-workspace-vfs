@@ -20,7 +20,8 @@ import { effectivePolicy, hiddenRule, isHidden, isPolicyEmpty, mergeEffective, n
 import { Runner } from './lib/runner.js'
 import { Quota } from './lib/quota.js'
 import { Store } from './lib/store.js'
-import { HostWorld, World } from './lib/vfs.js'
+import { HostWorld, World, mountNameOf } from './lib/vfs.js'
+import { normalizeMountEnv } from './lib/mount-env.js'
 
 /**
  * Publish a value as a cordis service, tolerating both surfaces (ctx.provide is
@@ -428,6 +429,35 @@ export class WorkspaceVfs {
     const entry = this.store.get(wsId)
     if (entry === undefined || entry.host === true) return []
     return peersOf(this.store.db.workspaces, wsId)
+  }
+
+  /**
+   * The credentials carried by the mount whose virtual subtree contains one
+   * command's working directory. Only the mount that owns the path injects;
+   * the caller must never merge these into the host allowlist.
+   * @param {string} wsId workspace id.
+   * @param {string} vpath virtual path of the runner's working directory.
+   * @returns {{mountId?: string, name: string, env: Record<string, string>, keys: string[]} | undefined} the injection.
+   */
+  mountEnvFor(wsId, vpath) {
+    const entry = this.store.get(wsId)
+    if (entry === undefined || entry === null) return undefined
+    const mounts = Array.isArray(entry.mounts) ? entry.mounts : []
+    const path = typeof vpath === 'string' ? vpath : ''
+    let best
+    mounts.forEach((mount, index) => {
+      if (mount === null || typeof mount !== 'object') return
+      const name = typeof mount.name === 'string' && mount.name !== '' ? mount.name : mountNameOf(mount.prefix, String(index))
+      const root = '/mnt/' + name
+      if (path !== root && !path.startsWith(root + '/')) return
+      const env = normalizeMountEnv(mount.env)
+      const keys = Object.keys(env).sort()
+      if (keys.length === 0) return
+      if (best === undefined || root.length > ('/mnt/' + best.name).length) {
+        best = { ...(typeof mount.id === 'string' ? { mountId: mount.id } : {}), name, env, keys }
+      }
+    })
+    return best
   }
 
   /**

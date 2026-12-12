@@ -67,6 +67,8 @@ agent 销毁自动注销。`execute()` 走 `ctx.fs`，与读写工具共用同�
 
 会话还可以用 `workspace_policy` 进一步收窄（只能加限制、回合结束即消失）。命令拒绝与审批请求会进入**决策账本**：agent 的 `workspace_ledger` 只读，pending 由人通过侧栏「决策账本」或 `POST /ledger/answer` 回答。
 
+挂载可以携带**凭据**（`KEY=VALUE`），只在命令的 cwd 落在该挂载 `/mnt/<name>` 内时注入子进程；状态接口只回显键名、审计只记键，值不会出现在 `/state`、审计或会话日志里。
+
 ## What it does
 
 * **Nested workspaces** derived from directory ancestry, exactly like nest.
@@ -399,7 +401,7 @@ every host-side module.
 
 ## Tests
 
-170 assertions, no framework:
+172 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,

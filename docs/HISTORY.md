@@ -83,6 +83,15 @@
   agent 的 `workspace_ledger` 只读，人通过侧栏「决策账本」或 `POST /ledger/answer` 回答。
 - 测试 **170 条**（smoke 33、schema 13）。
 
+### 挂载凭据 P1-4
+
+- `lib/mount-env.js`：`normalizeMountEnv` / `mountEnvKeys` / `parseMountEnvText`（名称、长度、条数上限）。
+- `mountEnvFor`：只在 runner cwd 落在 `/mnt/<name>` 子树内时把该挂载的 `env` 合并进子进程环境；
+  宿主 allowlist 不变，值不写 overlay。
+- `/state` 的挂载只返回 `envKeys`；审计 `runner-run` 只记 `credentialKeys`/`mountId`。
+- UI：权限面板每个挂载下 "KEY=VALUE" 输入 + 清除；留空保持、输入替换。
+- 测试 **172 条**（run 35、smoke 34）。
+
 ### 文档整理
 
 - 新增 [docs/README.md](README.md)（索引 + 当前状态）与本文件（日期流水）。

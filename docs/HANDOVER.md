@@ -14,7 +14,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（§1.2） |
-| 测试 | `node test/run.mjs` … 9 个文件，共 **170** 条断言 |
+| 测试 | `node test/run.mjs` … 9 个文件，共 **172** 条断言 |
 | 平台 | Windows 实测；POSIX 未测 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
@@ -128,21 +128,18 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes, -shell
 
 ## 4. 下一步
 
-**已完成到 P1-3**：P0 全部、P1-1 沙箱、P1-2 资源（部分）、P1-3 会话收窄 + 决策账本。
+**已完成到 P1-4**：P0 全部、P1-1 沙箱、P1-2 资源（部分）、P1-3 会话收窄 + 决策账本、P1-4 挂载凭据。
 实现记录见 [HISTORY](HISTORY.md)，设计见 [ARCHITECTURE §14](ARCHITECTURE.md)。
 
 **P1-2 尾巴**
 1. Job object 的**内存/活动进程数上限**：DSH sandbox 只给 kill-on-close Job，不暴露 limit；
    需要 native/FFI（koffi）或 PowerShell P/Invoke 包装，代价高，单独评估。
 
-**P1-4 凭据**
-2. 挂载 config 显式注入凭据（Q4 后半）：凭据只在挂载内可见，审计可追踪。
-
 **健壮性（来自 ARCHITECTURE §15）**
-3. 访问链三级（read → write → host），逐级规则已预留；
-4. 面板显示临时链历史（谁/为什么/哪轮）+ 手动 pop 任意层；
-5. `/diff`、`/grants` 写前 stale 检查；prune 时孤儿 overlay/state 移到 `trash/`；
-6. 挂载来源校验（拒绝挂到别的工区锚点内部）；commit 冲突策略。
+2. 访问链三级（read → write → host），逐级规则已预留；
+3. 面板显示临时链历史（谁/为什么/哪轮）+ 手动 pop 任意层；
+4. `/diff`、`/grants` 写前 stale 检查；prune 时孤儿 overlay/state 移到 `trash/`；
+5. 挂载来源校验（拒绝挂到别的工区锚点内部）；commit 冲突策略。
 
 **平台**
 9. POSIX 适配（大小写、盘符、`/` 边界）。
@@ -157,7 +154,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes, -shell
    实测边界：新增无关行是安全的；重复注册 service / 同名工具才会炸。
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → **重启 DSH**；只有 `client.js` → **F5**。一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，170 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，172 条，改完必须全绿；
    新增工具务必测 `execute()` 本身；参数 schema 由 `test/schema.mjs` 兜住。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root，不要用 `defineTool()` 的裸表简写；
    改完先跑 `node test/schema.mjs`，再去碰 profile。

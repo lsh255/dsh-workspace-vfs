@@ -173,7 +173,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | P1-1 ✅ | **Windows 沙箱**（2026-12-13 完成）：runner 委托 `ctx.sandbox.confine`（DSH 的 windows-acl restricted-token runner），scratch work 目录即受限写根；virtual 工作区最多 `workspace-write`（收窄 preset），passthrough 工作区继承 preset；无 provider 时诚实降级为 `unconfined:true`，`requireSandbox` 可改成 fail-closed | 子进程只能写 scratch/私有临时目录，越界写被 ACL 拒绝 |
 | P1-2 ✅（部分） | **资源约束**（2026-12-13）：overlay 配额（字节上限、`ENOSPC`、`/state.usage`）、runner 并发上限 `maxConcurrent`；超时与物化上限已有。Job object：沙箱后端已用 kill-on-close Job 回收后代；**内存/活动进程数上限未做**（DSH sandbox 不暴露 limit，需 native） | 超限写入被拒、并发被限；内存上限待 native 扩展 |
 | P1-3 ✅ | **会话收窄 + 决策账本**（2026-12-13 完成）：`narrowPolicy`/`expireSessionPolicy`（回合结束消失，只能更窄）；`workspace_policy` 工具；`recordDecision/listDecisions/answerDecision`；`workspace_ledger` 只读工具 + `POST /ledger/answer` + 侧栏「决策账本」 | `index.js`、`plugin/tools-access.js`、`plugin/routes.js`、`client.js` | smoke 断言帧收窄/过期与账本入账/答复；会话策略不能比工作区宽；pending 不批准不动权限 |
-| P1-4 | 挂载 config 显式注入凭据（Q4 的后半） | 凭据只在挂载内可见，审计可追踪 |
+| P1-4 ✅ | **挂载凭据**（2026-12-13 完成）：`mount.env` 只在 runner cwd 落在 `/mnt/<name>` 子树内时注入；`/state` 只返回 `envKeys`（write-only）；审计只记 `credentialKeys`/`mountId`；UI 权限面板可写/清除 | `lib/mount-env.js`、`index.js`、`plugin/routes.js`、`plugin/shell.js`、`client.js` | smoke：区内可见、区外不可见、审计不含值 |
 
 ### P2
 
