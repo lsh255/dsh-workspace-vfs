@@ -358,7 +358,9 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
   PowerShell 变成 bash-like。
 - **env 是 allowlist**：runner 只传 `KEEP_ENV`（PATH/SystemRoot/TEMP/…）加显式
   `envAllow`/`extraEnv`；宿主里的其余变量**默认不继承**（旧实现是"名字不像密钥就继承"的黑名单，
-  会漏掉 `GH_PAT` 这类命名）。
+  会漏掉 `GH_PAT` 这类命名）。Windows 上 Node/libuv 会给子进程自动补
+  `HOMEDRIVE/HOMEPATH/LOGONSERVER/SYSTEMDRIVE/USERDOMAIN/USERNAME` 等必需变量——那**不是**
+  从宿主继承的，是子进程运行时自身行为（实测：只传 `PATH` 的 `spawnSync` 也会出现这些）。
 - **还没有 OS 沙箱**：runner 在 scratch 里跑、只回写 overlay，但内核不拦越界写；
   每次运行审计 `unconfined: true`，P1 接 Job object/ACL。
 - **PTC 不受影响**：`run_code` 经 `ctx.subprocess` 起 worker，仍是宿主进程；每次运行按

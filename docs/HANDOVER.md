@@ -113,6 +113,9 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes
 | 工具 schema 形状 | `node test/schema.mjs` | 12 条：8 个工具全是 object root、required 提升、属性类型、JSON 往返、裸表必拒 |
 | **2026-12-12 事故** | 重启后任意一轮报 `Invalid schema for function 'glob'`（裸参数表 + `pattern` 撞关键字） | **已定位并修**：PITFALLS §15；用户当时重装 DSH + 去掉托管块才恢复 |
 | **真机 glob/grep 接管** | 重启后实测（2026-12-12，托管块已恢复） | 本轮对话正常；`glob` 返回**排序的相对路径**、`grep` 返回 `file:line: text`（都是本插件格式）；在 vfs-demo 里 glob/grep 看不到父区物理文件，`path:'..'` 夹回世界根，绝对父路径报 `cross-workspace read: / is not readable` |
+| **真机 shell 接管（P0-1）** | 重启后实测（2026-12-13） | `bash` 可用：`pwd` → `/build/dsh-workspace-vfs`（虚拟路径）；`pwsh` 报 `unknown tool`（按 agent 限制生效）；`cd test; node ...` 在该目录执行（cwd 修复生效）；审计 `runner-run` 带 `unconfined: true` |
+| **真机 env allowlist（P0-2）** | 子进程打印 `process.env` | 只有 `KEEP_ENV` + 注入的 `DSH_*` + Node/libuv 自补的 Windows 必需变量；没有宿主密钥 |
+| **run_code（PTC）** | 本会话没有该工具，未实测 | `ctx.subprocess` 未接管，按设计仍是宿主通道（README 已写明） |
 
 **只跑过单测、没做端到端**：runner 的沙箱逃逸面、POSIX 平台、commit 冲突策略、多级访问链。
 
