@@ -182,10 +182,18 @@ export class WorkspaceFileSystem {
    * @returns {any} the target.
    */
   targetOf(wsId, vpath, world, extra = {}) {
-    if (wsId !== 'host' && this.hidden(wsId, vpath)) {
-      // A hidden path is absent, not denied: the caller must not be able to
-      // tell a policy-protected file from a nonexistent one.
-      throw new WorkspaceFsError('FS_NOT_FOUND', 'no such file: ' + vpath)
+    if (wsId !== 'host') {
+      const svc = typeof this.ctx?.get === 'function' ? this.ctx.get('workspaceVfs') : undefined
+      const rule = svc !== undefined && svc !== null && typeof svc.hiddenRuleFor === 'function' ? svc.hiddenRuleFor(wsId, vpath) : null
+      if (rule !== null) {
+        // A hidden path is absent, not denied: the caller must not be able to
+        // tell a policy-protected file from a nonexistent one. The audit record
+        // is best effort and must not change the answer.
+        if (svc !== undefined && svc !== null && svc.audit !== undefined) {
+          try { Promise.resolve(svc.audit.log({ kind: 'policy-hidden', wsId, vpath, rule, source: 'fs' })).catch(() => {}) } catch { /* audit is best effort */ }
+        }
+        throw new WorkspaceFsError('FS_NOT_FOUND', 'no such file: ' + vpath)
+      }
     }
     const hostPath = world.hostMode === true ? world.hostPath(vpath) : undefined
     const anchor = typeof world.anchor === 'string' ? world.anchor : (world.entry !== undefined && typeof world.entry.anchor === 'string' ? world.entry.anchor : undefined)

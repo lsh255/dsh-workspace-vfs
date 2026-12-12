@@ -258,6 +258,11 @@ await test('a hidden path reads as absent and disappears from listings', async (
   const names = (await provider.listDir(root)).map(entry => entry.name)
   assert.ok(!names.includes('secret.md'), 'a hidden name must not be listed')
   assert.ok(names.includes('notes.md'))
+  // A hidden access leaves an audit record, without changing the answer.
+  const { readFile } = await import('node:fs/promises')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const auditText = await readFile(svc.audit.file, 'utf8')
+  assert.ok(auditText.includes('policy-hidden'), 'a hidden access is audited')
   await svc.setPolicy('w-child', {})
 })
 

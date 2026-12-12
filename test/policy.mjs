@@ -13,6 +13,7 @@ import {
   effectivePolicy,
   emptyPolicy,
   globToRegExp,
+  hiddenRule,
   isHidden,
   isPolicyEmpty,
   mergeEffective,
@@ -78,6 +79,7 @@ await test('a hidden directory hides everything below it', async () => {
   assert.equal(isHidden(policy, '/secrets'), true)
   assert.equal(isHidden(policy, '/secrets/key.txt'), true)
   assert.equal(isHidden(policy, '/public/readme.md'), false)
+  assert.equal(hiddenRule(policy, '/secrets/key.txt'), '/secrets')
 })
 
 await test('a basename glob matches at any depth', async () => {
@@ -139,10 +141,12 @@ await test('the hidden world view makes hidden paths absent for listings, stat a
     async delete(v) { files.delete(v) },
     async move(from, to) { files.set(to, files.get(from)); files.delete(from) },
   }
-  const view = new HiddenWorld(world, normalizePolicy({ hidePaths: ['*.env'] }))
+  const hits = []
+  const view = new HiddenWorld(world, normalizePolicy({ hidePaths: ['*.env'] }), { onHidden: vpath => hits.push(vpath) })
   assert.deepEqual((await view.list('/')).map(entry => entry.name), ['b.txt', 'dir'])
   assert.deepEqual(await view.list('/dir'), [])
   assert.equal(await view.stat('/a.env'), undefined)
+  assert.deepEqual(hits, ['/a.env'])
   assert.equal(await view.stat('/dir/c.env'), undefined)
   assert.equal((await view.stat('/dir')).type, 'dir')
   let caught

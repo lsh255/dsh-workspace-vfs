@@ -94,7 +94,7 @@ frame 形状：`{to, from, by, sessionId, reason, createdAt, approved}`
 `workspace-adopted`（含 `host`/`physical`）、`workspace-created`、`workspace-pruned`、
 `grants-set`、`grants-pruned`、`grant`、`mounts-updated`、`access-set`、
 `access-temporary`、`access-popped`、`access-expired`、`session-cross-read`、
-`policy-set`、`policy-denied`、`commit`、`discard`、`route-rejected`
+`policy-set`、`policy-denied`、`policy-hidden`、`commit`、`discard`、`route-rejected`
 
 ---
 
@@ -393,6 +393,8 @@ agent 层比 preset 层更近，按「近者遮蔽」生效，注册随 agent �
 - **UI**：工作区行菜单的「策略」→ 独立 Modal；保存前弹**二次确认**，用审计里最近的
   `runner-run` 记录算出"多少条会被拦下"、用世界路径采样算出"哪些路径会不可见"，并明确写出
   拒绝方式/继承规则。路由：`POST /policy`、`POST /policy/preview`（都不执行命令，预览是只读的）。
+- **审计**：命令拒绝记 `policy-denied`；隐藏命中也记 `policy-hidden`（带命中的规则和来源
+  `fs`/`shell`），但返回值仍然是"不存在"，审计不改变答案。
 - **边界**：策略只作用于 `ctx.fs` 与 `ctx.shell` 两个缝；`run_code`（`ctx.subprocess`）不在其中，
   与 P0-1/P0-2 的边界一致。
 

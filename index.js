@@ -16,7 +16,7 @@ import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rank
 import { applyParentDefault, canRead, grantRead, normalizeGrants, peersOf, revokeRead } from './lib/grants.js'
 import { joinVPath, normalizeVPath } from './lib/paths.js'
 import { Overlay } from './lib/overlay.js'
-import { effectivePolicy, isHidden, normalizePolicy } from './lib/policy.js'
+import { effectivePolicy, hiddenRule, isHidden, normalizePolicy } from './lib/policy.js'
 import { Runner } from './lib/runner.js'
 import { Store } from './lib/store.js'
 import { HostWorld, World } from './lib/vfs.js'
@@ -482,6 +482,16 @@ export class WorkspaceVfs {
    */
   hidesPath(wsId, vpath) {
     return isHidden(this.effectivePolicyOf(wsId), vpath)
+  }
+
+  /**
+   * The hide rule that applies to a path, for the audit trail.
+   * @param {string} wsId workspace id.
+   * @param {string} vpath virtual path.
+   * @returns {string | null} the rule, or null when visible.
+   */
+  hiddenRuleFor(wsId, vpath) {
+    return hiddenRule(this.effectivePolicyOf(wsId), vpath)
   }
 
   /**

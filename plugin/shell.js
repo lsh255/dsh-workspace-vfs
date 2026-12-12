@@ -166,7 +166,13 @@ export class WorkspaceShell {
         const world = await svc.worldFor(owner.wsId)
         // Hidden paths must read as absent everywhere, not only through
         // ctx.fs: the builtins and the runner materializer share this view.
-        const view = new HiddenWorld(world, policy)
+        const view = new HiddenWorld(world, policy, {
+          onHidden: vpath => {
+            try {
+              Promise.resolve(svc.audit.log({ kind: 'policy-hidden', wsId: owner.wsId, vpath, rule: svc.hiddenRuleFor(owner.wsId, vpath), source: 'shell' })).catch(() => {})
+            } catch { /* audit is best effort */ }
+          },
+        })
         const shell = new VirtualShell(view, { runnerBinaries: svc.runner.binaries })
         const result = await shell.run(spec.command, { cwd: owner.vpath, stdin: spec.stdin, env })
         stdout += result.stdout

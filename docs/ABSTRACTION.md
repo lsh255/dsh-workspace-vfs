@@ -164,7 +164,7 @@ DSH 权限 preset（天花板，宿主给的沙箱/审批模式）
 | **P0-2 ✅** | **env 策略**（2026-12-12 完成）：runner 从黑名单改为 **allowlist**（`KEEP_ENV` + 部署 `envAllow` + 每次请求 `extraEnv`）；宿主其余变量默认不继承 | `lib/runner.js`、`plugin/shell.js`、`index.js` | `test/runner.mjs`：名字不含 KEY/TOKEN 的宿主变量也不继承；显式注入可见 |
 | **P0-3 ✅** | **工作区策略基线**（2026-12-13 完成）：命令前缀/通配 `deny`/`allow`、路径 `hide`（glob，隐藏即不存在）、子工作区继承只能收窄；独立「策略」UI + 保存前二次确认（影响预览） | 新 `lib/policy.js`、`index.js`、`plugin/fs.js`、`plugin/shell.js`、`plugin/routes.js`、`client.js` | `test/policy.mjs` 11 条 + smoke 拦截/隐藏/继承；给 `deny: ['rm*']` 后 `rm` 被拒（exit 126）；`hide` 路径 `stat` 返回不存在；子策略不能删父规则 |
 | **P0-4 ✅** | **passthrough 显式化**（2026-12-13 完成）：`kind: 'passthrough' \| 'virtual'` 由 `host` 派生（旧表迁移兼容）；`/state` 带出；侧栏行标「直通」、hover 说明"读写直接落盘（无文件权限隔离）" | `lib/store.js`、`index.js`、`plugin/routes.js`、`client.js` | `test/run.mjs` 旧表迁移断言 + smoke 两种收养路径的 kind 断言；`/state` 明确 kind；UI 有标识 |
-| **P0-5** | **文档与审计**：README 写明 PTC/unconfined 缺口；审计字段补齐（unconfined、policy deny、hide 命中） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；审计可按工作区查询 |
+| **P0-5 ✅** | **文档与审计**（2026-12-13 完成）：README 写明 PTC/unconfined 缺口；审计补齐 `unconfined` / `policy-denied` / `policy-hidden`（fs 与 shell 都记，命中规则 + 来源） | `README.md`、`lib/audit.js`、`docs/ABSTRACTION.md` | 文档与实现一致；smoke 断言隐藏访问落审计 |
 
 ### P1
 
