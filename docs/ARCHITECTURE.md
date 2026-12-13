@@ -237,12 +237,13 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 | 节 | 槽位 | 内容 |
 | --- | --- | --- |
 | 工作区 | `conversation.session.panel.section`（id `workspace-vfs`） | 一行 `工作区名 + 药丸（当前 · 物理/虚拟 · 可写/只读）`，下面 `本区可读：…`（`可读本区` 非空时才显示） |
-| 会话 | 同槽位（id `workspace-vfs-agents`） | 祖先 → 本会话 → 子孙的缩进树（标题 + 工作区名，点击切换）；根会话再列「活动会话」：按工作区分组、最多 6 条、右侧红/黄/绿灯（运行中 / 等审批 / 已完成），无文字 |
+| 智能体状态 | 同槽位（id `workspace-vfs-agents`） | 最多 7 条、按工作区分组的会话列表（当前会话置顶），点击切换；右侧是 agent 状态：黄点=等审批、绿点=运行中、红点=失败、★=完成（读过也常亮）。没有可报状态的行不设标记。代理树不再渲染 |
 
 两节都读 `GET /panel?sessionId=`（每次打开/切换会话一次，`no-store`）；`sessionQuery` 不可用时
 `agents` 为 `null`，智能体状态节整块不渲染。状态来自宿主 `uiSession.sessionStatus`
-（`running` / `pendingInteraction` / `completionUnread`）；父会话等待子代理时仍 `running`，
-因此"整棵子树完成才转绿"是自然结果。点击跳转用 `uiWorkspace.openSession`（回退 `sessions.open`）。
+（`pendingInteraction` / `running` / `completionUnread` + `completionFailed`）。宿主的 unread 标记在读掉后
+会清零，所以"完成/失败"由客户端记住（`localStorage`，键 `dsh.workspaceVfs.agentOutcome.v1`）并
+在下一次运行/等审批时清除，星标因此能常亮。点击跳转用 `uiWorkspace.openSession`（回退 `sessions.open`）。
 
 `client.js` 是发布用 bundle（没有构建链），改完 **F5** 生效。
 

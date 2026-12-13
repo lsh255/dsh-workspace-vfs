@@ -290,12 +290,12 @@ function liftedPanelStatus() {
   return new Function(match[0] + '\nreturn panelStatusOf')()
 }
 
-await test('a session status maps to 运行中 / 等审批 / 刚完成', async () => {
+await test('a session status maps to 等审批 / 运行中 / 完成 / 失败', async () => {
   const label = liftedPanelStatus()
-  assert.deepEqual(label({ running: true }), { key: 'running', label: '运行中' })
   assert.deepEqual(label({ running: false, pendingInteraction: {} }), { key: 'waiting', label: '等审批' })
-  assert.deepEqual(label({ running: false, completionUnread: true }), { key: 'done', label: '刚完成' })
-  assert.deepEqual(label({ running: false, completionUnread: true, completionFailed: true }), { key: 'done', label: '刚失败' })
+  assert.deepEqual(label({ running: true }), { key: 'running', label: '运行中' })
+  assert.deepEqual(label({ running: false, completionUnread: true }), { key: 'done', label: '完成' })
+  assert.deepEqual(label({ running: false, completionUnread: true, completionFailed: true }), { key: 'failed', label: '失败' })
   assert.equal(label({ running: false }), null)
   assert.equal(label(undefined), null)
 })
@@ -310,26 +310,55 @@ function liftedPanelDotClass() {
     panelDot: 'wst-panelDot',
     panelDotRunning: 'wst-panelDotRunning',
     panelDotWaiting: 'wst-panelDotWaiting',
-    panelDotDone: 'wst-panelDotDone',
+    panelDotFailed: 'wst-panelDotFailed',
   }
   return new Function('css', match[0] + '\nreturn panelDotClass')(css)
 }
 
-await test('the dot colour follows running / waiting / done', async () => {
+await test('the dot colour follows waiting / running / failed', async () => {
   const dot = liftedPanelDotClass()
-  assert.equal(dot({ key: 'running' }), 'wst-panelDot wst-panelDotRunning')
   assert.equal(dot({ key: 'waiting' }), 'wst-panelDot wst-panelDotWaiting')
-  assert.equal(dot({ key: 'done' }), 'wst-panelDot wst-panelDotDone')
+  assert.equal(dot({ key: 'running' }), 'wst-panelDot wst-panelDotRunning')
+  assert.equal(dot({ key: 'failed' }), 'wst-panelDot wst-panelDotFailed')
   // An unknown key must still produce a dot, never an undefined class.
-  assert.equal(dot({ key: 'other' }), 'wst-panelDot wst-panelDotDone')
+  assert.equal(dot({ key: 'other' }), 'wst-panelDot wst-panelDotFailed')
 })
+
+await test(
+  'a completed turn keeps its star after the read mark clears',
+  async () => {
+    // Lift the status mapping, the memory and the lamp decision together.
+    const status = /function panelStatusOf\(status\) \{[\s\S]*?\n    \}/.exec(source)
+    const lamp = /function panelLampOf\(id, status\) \{[\s\S]*?\n    \}/.exec(source)
+    assert.ok(status !== null && lamp !== null, 'panelStatusOf and panelLampOf are in the bundle')
+    assert.ok(source.includes('const panelOutcome = (() => {'))
+    const lifted = new Function(
+      status[0]
+      + '\nconst panelOutcome = new Map();\nfunction rememberPanelOutcome(id, value) { if (value === void 0) panelOutcome.delete(id); else panelOutcome.set(id, value) }\n'
+      + lamp[0]
+      + '\nreturn { panelLampOf, panelOutcome }',
+    )()
+    const finished = { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }
+    const read = { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false }
+    assert.deepEqual(lifted.panelLampOf('s1', finished), { key: 'done', label: '完成' })
+    // The host stops reporting the unread completion once the view is read;
+    // the remembered outcome keeps the star lit.
+    assert.deepEqual(lifted.panelLampOf('s1', read), { key: 'done', label: '完成' })
+    // A failed turn is remembered the same way, then cleared by new activity.
+    const failed = { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: true }
+    assert.deepEqual(lifted.panelLampOf('s2', failed), { key: 'failed', label: '失败' })
+    assert.deepEqual(lifted.panelLampOf('s2', read), { key: 'failed', label: '失败' })
+    assert.deepEqual(lifted.panelLampOf('s1', { running: true }), { key: 'running', label: '运行中' })
+    assert.equal(lifted.panelLampOf('s1', read), null)
+  },
+)
 
 await test('every conversation row reads the same status lookup', async () => {
   // One lookup feeds every row; the dot helper is the only renderer.
   assert.ok(source.includes('const statusOf = (id) =>'))
   const lookups = (source.match(/statusOf\(row\.id\)/g) ?? []).length
   assert.equal(lookups >= 1, true, 'the session rows read the status table')
-  assert.ok(source.includes('panelDotClass(status)'))
+  assert.ok(source.includes('panelDotClass(lamp)'))
   const renderers = (source.match(/panelDotClass\(/g) ?? []).length
   assert.equal(renderers >= 2, true, 'definition plus the session-list call site')
 })
@@ -377,9 +406,9 @@ await test('the 会话 list keeps seven rows, live agents first, grouped by work
 })
 
 await test('a row without a live agent renders no lamp at all', async () => {
-  // Both renderers guard the dot with `status === null ? null :`, so an idle
-  // conversation gets no grey placeholder.
-  assert.equal((source.match(/status === null \? null :/g) ?? []).length >= 2, true)
+  // The lamp helper returns null for every state without a live agent, so an
+  // idle conversation gets no grey placeholder.
+  assert.ok(source.includes('if (lamp === null) return null'))
   assert.ok(source.includes('"session:" + row.id'))
   assert.ok(source.includes('panelOpenSession(row.id)'))
 })
@@ -414,10 +443,10 @@ await test('the workspace section mirrors the sidebar chip and lists readable wo
   assert.ok(source.includes('VisibilityLine'))
   assert.ok(source.includes('panelOpenSession(recent[0].id)'))
   assert.ok(source.includes('css.panelLine + " " + css.panelLink'))
-  // Status is a coloured dot, never a word in the row.
-  assert.ok(source.includes('panelDotRunning') && source.includes('panelDotWaiting') && source.includes('panelDotDone'))
-  assert.ok(source.includes('title: status.label'))
-  assert.equal(source.includes('children: status.label'), false)
+  // Status is a coloured dot or a star, never a word in the row.
+  assert.ok(source.includes('panelDotRunning') && source.includes('panelDotWaiting') && source.includes('panelDotFailed') && source.includes('panelStar'))
+  assert.ok(source.includes('title: lamp.label'))
+  assert.equal(source.includes('children: lamp.label'), false)
   // The status hook must stay above the early return: a conditional hook drops the section.
   const hookAt = source.indexOf('const statuses = useSessionStatuses()')
   const returnAt = source.indexOf('if (agents === null || agents === void 0) return null;', hookAt - 400)
