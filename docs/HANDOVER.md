@@ -10,6 +10,7 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | https://github.com/lsh255/dsh-workspace-vfs（public） |
+| 版本 | 插件 `0.3.0`；**尚未打 tag**（首次发布 `v0.3.0`，规则见 [VERSIONING](VERSIONING.md)） |
 | 分支 | `main`，与 `origin/main` 同步 |
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs` |
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
@@ -91,7 +92,7 @@ node test/run.mjs                         # 其余八个文件同理
 | 6 | 挂载来源校验 | 拒绝把挂载指向别的工区锚点内部（避免递归/遮蔽） |
 | 7 | prune 时孤儿 overlay/state 移到 `trash/` | 现在只删表行，磁盘目录留着 |
 | 8 | POSIX 适配 | 大小写、盘符、`/` 根路径边界 |
-| 9 | `engines.node` 收紧到 `>=24.22.3` | 与宿主一致；`engines.dsh` 已覆盖 0.3.0-rc.1（兼容检查对 prerelease 生效） |
+| 9 | ~~`engines.node` 收紧到 `>=24.22.3`~~ | 已完成：`engines.dsh: ">=0.3.0-rc.1 <0.4.0"`、`engines.node: ">=24.22.3"`（见 [VERSIONING](VERSIONING.md) §2） |
 
 可选（产品向）：访问链三级（read → write → host）、面板显示临时帧历史并手动 pop、
 `/diff`/`/grants` 写前 stale 检查、客户端消费 `useSectionScroller`。
@@ -145,7 +146,7 @@ node test/run.mjs                         # 其余八个文件同理
 1. **旧受管块已不再使用**：仓库里删掉了 `tools/patch-block.mjs` / `tools/profile-patch.mjs` 与所有 `.cmd`。
    本机 profile 里若还残留 `>>> dsh-workspace-vfs (managed block) >>>` 段，退出 DSH 后跑一次
    `node tools/install.mjs` 即可迁走；用户自己的行会被保留。
-2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（183 条）；未完成项与验收方式见 [ROADMAP](ROADMAP.md)。
+2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（183 条）；未完成项与验收方式见 [ROADMAP](ROADMAP.md)，方向与问答原文见 [DECISIONS](DECISIONS.md)。
 3. **重启纪律**：宿主侧改动一次重启，只有 `client.js` 可以 F5；不要让用户为同一批改动重启两次。
 4. **不要用插件页热启用本 bundle**：它替换 `ctx.fs`/`ctx.shell`/`ctx.spillStore`，热重载时旧 provider 还在，
    `assertFree()` 会拒绝并提示 "Restart DSH"。正确流程始终是：退出 DSH → `node tools/install.mjs`（或改代码）→ 启动。

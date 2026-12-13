@@ -30,10 +30,10 @@
 
 | 项 | 事实 |
 | --- | --- |
-| 版本 | `package.json` 的 `version` 当前 `0.3.0`；只在行为兼容性变化时动 |
+| 版本 | `package.json` 的 `version` 是唯一数字，发布等于同名 tag；语义见 [VERSIONING](VERSIONING.md) |
 | 安装 | profile 里是 `link:` 依赖 + junction，并在 `dsh.profile.bundles` 里选中 |
 | 生效 | 宿主侧模块（`index.js` / `lib` / `plugin` / `cordis.patch.yml`）→ **重启 DSH**；`client.js` → **F5** |
-| 兼容声明 | `engines.dsh: ">=0.2.0 <0.4.0"`、`engines.node: ">=20"`；DSH 的兼容检查对 prerelease 生效，所以 0.3.0-rc.1 落在区间内 |
+| 兼容声明 | `engines.dsh: ">=0.3.0-rc.1 <0.4.0"`、`engines.node: ">=24.22.3"`；区间写法与升级规则见 [VERSIONING](VERSIONING.md) §2 |
 
 **提交前检查**：`node test/*.mjs` 九个文件全绿；如果动了 `cordis.patch.yml` 的行或 `dsh` 清单，
 再跑 `node tools/install.mjs --check`。
@@ -51,7 +51,7 @@
 ├─ client.js               浏览器 bundle（独立，无构建链）
 ├─ tools/                  离线安装/接线/校验脚本
 ├─ test/                   九个测试文件
-└─ docs/                   六篇文档
+└─ docs/                   九篇文档（结构 / 数据 / 抽象 / 层级 / 施工 / 交接 / 路线 / 决策 / 版本）
 ```
 
 依赖只能向下：

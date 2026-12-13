@@ -4,7 +4,8 @@
 **把"一个目录"变成"一个有权限边界的虚拟工作区"**——文件先写进可审阅的写层，命令跑在受控进程里，
 会话历史也走同一张权限表。权限由人决定，子工作区里的 Agent 只能更窄。
 
-> 当前适配 DSH **0.3.0-rc.1**；仅在 Windows 上实测过。
+> 兼容 DSH **0.3.x**（最低 `0.3.0-rc.1`）；仅在 Windows 上实测过。
+> 插件自身的版本、发布与回滚规则见 [版本规范](docs/VERSIONING.md)。
 
 ---
 
@@ -57,7 +58,7 @@ DSH 默认把工作区当成一个目录：会话 cwd 在哪儿，文件就读�
 
 ## 安装
 
-**要求**：DSH 0.3.0-rc.1（桌面版），Windows；Node 24.22.3+。
+**要求**：DSH 0.3.x（最低 `0.3.0-rc.1`，桌面版），Windows；Node 24.22.3+。
 
 这个包是一个 **DSH bundle**，接线随包走（`cordis.patch.yml`），所以安装只做两件事：把本仓库声明成 profile 的
 `link:` 依赖，并在 profile 的 `dsh.profile.bundles` 里选中它。
@@ -122,7 +123,7 @@ Agent 侧另有 10 个工具：`workspace_access`、`workspace_policy`、`worksp
 
 ## 测试
 
-181 条断言，9 个文件，无框架：
+183 条断言，9 个文件，无框架：
 
 ```sh
 node test/run.mjs       # 纯策略：路径、授权、overlay（含 commit 基线）、配额、访问链
@@ -147,7 +148,10 @@ node test/client.mjs    # 浏览器 bundle 的加载与纯函数
 | [抽象层](docs/ABSTRACTION.md) | 定方向的人 | World / Execution / Policy 三层、判据、缝清单、非目标 |
 | [Git 与层级](docs/GIT-AND-LAYERS.md) | 维护仓库的人 | 分支模型、提交规范、代码/运行时/工作区/权限层级 |
 | [施工手册](docs/AGENT-GUIDE.md) | Agent | 命令、规则、宿主契约、验证方法 |
-| [交接](docs/HANDOVER.md) | 下一个会话 | 当前状态、待办、环境快照、自检入口 |n| [路线图](docs/ROADMAP.md) | 下一个会话 / 排期的人 | 已定方向、剩余工作、验收方式、已知约束 |
+| [交接](docs/HANDOVER.md) | 下一个会话 | 当前状态、待办、环境快照、自检入口 |
+| [路线图](docs/ROADMAP.md) | 下一个会话 / 排期的人 | 已定方向、剩余工作、验收方式、已知约束 |
+| [决策记录](docs/DECISIONS.md) | 想知道"为什么这样定"的人 | 问答原文、每轮的选项与选择、后续修订与未采纳项 |
+| [版本规范](docs/VERSIONING.md) | 发布与安装的人 | 三条版本轴、tag 规则、发布清单、数据格式兼容 |
 
 ---
 

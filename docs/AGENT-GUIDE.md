@@ -230,7 +230,7 @@ provider 自身 fail-closed（`SANDBOX_UNAVAILABLE` / `SANDBOX_PREPARATION_FAILE
 ## 10. 文档与提交
 
 - 改数据形状 → 更新 [DATA-MODEL](DATA-MODEL.md)；改行为/模块 → 更新 [ARCHITECTURE](ARCHITECTURE.md)；
-  改施工规则 → 本文件；改分支/层级 → [GIT-AND-LAYERS](GIT-AND-LAYERS.md)。
+  改施工规则 → 本文件；改分支/层级 → [GIT-AND-LAYERS](GIT-AND-LAYERS.md)。n- 发版、改兼容区间、打 tag → [VERSIONING](VERSIONING.md)；发布类改动只碰版本与三处状态文档。
 - 交接状态（版本、测试数、待办、验证记录）只写在 [HANDOVER](HANDOVER.md)。
 - 文档用中文、表格优先、能指到文件就指文件；不放"踩坑故事"，只放规则与命令。
 - 提交信息第一行写"做了什么"，正文写"为什么 + 影响面 + 测试数"。
