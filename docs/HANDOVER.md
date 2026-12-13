@@ -10,7 +10,7 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | https://github.com/lsh255/dsh-workspace-vfs（public） |
-| 版本 | **`v0.3.0`**（tag 已发布；规则见 [VERSIONING](VERSIONING.md)） |
+| 版本 | **`v0.4.0`**（tag 已发布；规则见 [VERSIONING](VERSIONING.md)） |
 | 分支 | `main`，与 `origin/main` 同步 |
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs` |
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
@@ -85,7 +85,22 @@ node test/run.mjs                         # 其余八个文件同理
 
 ---
 
-## 3. 待办（按建议顺序）
+## 3. 下周计划（2026-12-14 ~ 12-20）与待办
+
+**目标**：把"隔离的确定性"补齐（沙箱失败不降级、ACL 不随命令增长），顺手修掉文件缝的三个已知偏差；
+分发放到最后，用一次干净 profile 的装/升/回滚把 `v0.4.0` 验一遍。
+
+| 日期 | 内容 | 完成标志 |
+| --- | --- | --- |
+| 12-14 一 | **沙箱 fail-closed**：`lib/runner.js` 的 `confineFor` 对 `SANDBOX_UNAVAILABLE` / `SANDBOX_PREPARATION_FAILED` / `SANDBOX_INVALID_ROOT` 直接失败，只有"没有 provider"才诚实降级；补 `test/runner.mjs` | 注入抛错的 `confine`，命令失败且审计带错误码；无 provider 仍降级并记 `unconfined` |
+| 12-14 一 | **runner 沙箱 root 稳定化**：`workspaceRoot` 用 `scratch/<wsId>`（`dirname(root)`），materialize/collect 仍用 `run-*/work` | 连跑 3 条外部命令，windows-acl 只建 1 组 SID/ACE/私有 temp |
+| 12-15 二 | **文件缝三个小修**（各自独立提交）：`fs.writeBytes`；`host:` targetKey 改 `wsId + hostPath`；`applyHunks` 尊重 `isEndOfFile` | `test/smoke.mjs` 覆盖 writeBytes 与跨盘 key；`run.mjs` 覆盖末端锚点补丁 |
+| 12-16 三 | **挂载来源校验**（拒绝指向其他工区锚点内部）+ **prune 孤儿 overlay/state 移到 `trash/`** | 纯函数测试 + 一次真实 prune 演练 |
+| 12-17 四 | **Git 源安装验收**：干净 profile 用市场 Git 装 `v0.4.0` → 升级到 `main` 快照 → 回滚；记录结果 | 三步都能起来、`install --check` 为 OK |
+| 12-18 五 | **POSIX 适配调研**：盘符/大小写/`/` 根边界差异清单，先出结论不改代码 | 一份差异清单 + 是否值得做的判断 |
+| 12-19~20 六日 | 缓冲：修验收暴露的问题；面板如有回归优先修 | 全绿 + 一次发布（若改动够一个 MINOR/PATCH） |
+
+> 面板这边按当前状态冻结：黄=等审批、绿=运行中、红=失败、★=完成（常亮），除非出现回归不再改。
 
 | # | 项 | 原因 / 入口 |
 | --- | --- | --- |
