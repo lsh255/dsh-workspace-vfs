@@ -23,7 +23,8 @@ DSH 的"工作区"本来只是一个目录：会话的 cwd 在哪儿，文件工
 
 ## 2. 运行位置
 
-插件是 DSH profile 里的一个普通 cordis 插件包，通过 profile 的 `cordis.patch.yml` 末尾一段托管块接进来：
+插件是 DSH profile 里的一个普通 **bundle**：profile 声明 `link:` 依赖，`dsh.profile.bundles` 选中它，
+包内的 `cordis.patch.yml`（`dsh.bundle.patch`）就作为一层补丁参与组合：
 
 ```
 DSH 桌面进程
