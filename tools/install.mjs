@@ -28,7 +28,7 @@
 import { copyFile, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { applyBlock, PACKAGE, buildBlock, currentBlock, sameBlock, withoutForeign } from './patch-block.mjs'
 import { verifyInstalled } from './verify.mjs'
@@ -88,36 +88,108 @@ function pnpmInvocation() {
 }
 
 /**
+ * Whether a node_modules entry already points at this checkout.
+ * @param {string} target installed entry path.
+ * @returns {boolean} true when it resolves to BUILD_DIR.
+ */
+function linkedToBuild(target) {
+  try {
+    const real = realpathSync(target).replaceAll('\\', '/').toLowerCase()
+    return real === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The directory a `link:` spec names, resolved against the profile.
+ * @param {unknown} spec manifest value.
+ * @param {string} dir profile directory.
+ * @returns {string | undefined} absolute path, or undefined when not a link spec.
+ */
+function linkTargetOf(spec, dir) {
+  if (typeof spec !== 'string' || !/^link:/i.test(spec)) return undefined
+  const raw = spec.slice(5).trim()
+  if (raw === '') return undefined
+  const absolute = isAbsolute(raw) ? raw : resolve(dir, raw)
+  try { return realpathSync(absolute) } catch { return absolute }
+}
+
+/**
+ * Whether a manifest value is a `link:` spec naming this checkout. Compares
+ * resolved paths, so `link:D:\x` and `link:D:/x` both match.
+ * @param {unknown} spec manifest value.
+ * @param {string} dir profile directory.
+ * @returns {boolean} true when it links to BUILD_DIR.
+ */
+function declaredHere(spec, dir) {
+  const target = linkTargetOf(spec, dir)
+  if (target === undefined) return false
+  return target.replaceAll('\\', '/').toLowerCase() === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
+}
+
+/**
  * Make the package a declared dependency and link it into node_modules.
+ *
+ * A `link:` dependency needs no registry, and pnpm's supply-chain verification
+ * still asks the registry for every other dependency. So when the profile
+ * already declares this exact link and the junction resolves here, skip pnpm
+ * entirely: re-running the installer stays fully offline.
+ *
  * @param {string} dir profile directory.
  * @param {Array<() => Promise<void>>} undo rollback stack, appended to.
- * @returns {Promise<'pnpm' | 'manual'>} which path was used.
+ * @returns {Promise<'already' | 'pnpm' | 'manual'>} which path was used.
  */
 async function ensureInstalled(dir, undo) {
   const spec = 'link:' + BUILD_DIR.replaceAll('\\', '/')
   const target = join(dir, 'node_modules', PACKAGE)
-  const pnpm = pnpmInvocation()
-  if (pnpm !== undefined) {
-    say('  pnpm      : ' + spec)
-    const run = spawnSync(pnpm.command, [...pnpm.prefix, 'add', spec], { cwd: dir, stdio: 'inherit' })
-    if (run.status === 0) return 'pnpm'
-    fail('  pnpm add failed with ' + String(run.status) + '; falling back to a manual link')
-  } else {
-    say('  pnpm      : not found, using a manual link')
-  }
-  // Manual path: declare the dependency, then create the junction ourselves.
   const manifestPath = join(dir, 'package.json')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   manifest.dependencies = manifest.dependencies ?? {}
-  if (manifest.dependencies[PACKAGE] !== spec) {
+  if (declaredHere(manifest.dependencies[PACKAGE], dir)) {
+    if (linkedToBuild(target)) {
+      say('  link      : already linked to this checkout, pnpm skipped (no registry needed)')
+      return 'already'
+    }
+    // Declared but the entry is missing or points elsewhere: a `link:` needs no
+    // registry, so repair it here instead of asking pnpm (which verifies the
+    // whole lockfile against the registry).
+    await rm(target, { recursive: true, force: true })
+    await symlink(BUILD_DIR, target, 'junction')
+    undo.push(async () => { await rm(target, { recursive: true, force: true }) })
+    say('  link      : repaired node_modules entry without pnpm (link: needs no registry)')
+    say('  note      : run pnpm install when the registry is reachable to refresh the lockfile')
+    return 'manual'
+  }
+  const pnpm = pnpmInvocation()
+  if (pnpm !== undefined) {
+    say('  pnpm      : ' + spec)
+    const run = spawnSync(pnpm.command, [...pnpm.prefix, 'add', '--prefer-offline', spec], {
+      cwd: dir,
+      stdio: 'inherit',
+      timeout: 180000,
+    })
+    if (run.status === 0) return 'pnpm'
+    if (run.error !== undefined && run.error.code === 'ETIMEDOUT') {
+      fail('  pnpm      : gave up after 180s (registry unreachable?), falling back to a manual link')
+    } else {
+      fail('  pnpm add failed with ' + String(run.status) + '; falling back to a manual link')
+    }
+  } else {
+    say('  pnpm      : not found, using a manual link')
+  }
+  // Manual path: declare the dependency, then create (or repair) the junction.
+  // The manifest is restored by step 1's backup entry if a later step fails.
+  if (!declaredHere(manifest.dependencies[PACKAGE], dir)) {
     manifest.dependencies[PACKAGE] = spec
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
   }
-  if (!existsSync(target)) {
+  if (!linkedToBuild(target)) {
+    await rm(target, { recursive: true, force: true })
     await symlink(BUILD_DIR, target, 'junction')
     undo.push(async () => { await rm(target, { recursive: true, force: true }) })
   }
-  say('  note      : pnpm-lock.yaml was not updated; the next plugin install will refresh it')
+  say('  note      : pnpm-lock.yaml was not updated; run pnpm install when the registry is reachable')
   return 'manual'
 }
 

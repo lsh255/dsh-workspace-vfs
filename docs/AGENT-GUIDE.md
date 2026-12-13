@@ -131,6 +131,9 @@ ctx.tools.register({
    `applyBlock()` 会把它们搬到块上方；`disable` 也保留。修改写块逻辑时保持这个性质。
 4. 写块前先 `withoutForeign(currentBlock) === buildBlock()` 判断是否需要重写；不要用全文比较。
 5. 改完跑 `status`：`managed block: PRESENT (plugin wiring active)` 且 `package: imports cleanly`。
+6. `install.mjs` 的安装步骤在**已 link 的情况下完全离线**：profile 已声明同一个 `link:` 且 junction 指回本
+   checkout 时跳过 pnpm；声明在但 junction 缺失/指错时就地重建 junction。只有"从未声明过"才调用 pnpm
+   （`link:` 本身不需要 registry，但 pnpm 的供应链校验会去查所有依赖的元数据）。
 
 ---
 

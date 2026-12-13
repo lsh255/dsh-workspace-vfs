@@ -131,6 +131,10 @@ node test/run.mjs                         # 其余八个文件同理
 
 ## 7. 交接注意
 
+0. **安装器离线行为**（2026-12-13）：`install.mjs` 在 profile 已声明同一个 `link:` 且 junction 指回本 checkout 时
+   跳过 pnpm；junction 缺失/指错时就地重建。只有首次安装才调用 pnpm——`link:` 不需要 registry，
+   但 pnpm 11 的供应链校验（`minimumReleaseAge`）会去查所有依赖的元数据，registry 不通时会重试到失败。
+   本机曾因此报 `ECONNRESET`；现已不会在"重装/修复"路径触发。
 1. **托管块里目前有一行外来配置**（`ui-sidebar-documentpreview` / `newFilePreview: true`）落在 `END` 之前。
    生成器已经能识别并把外来行搬到块上方（`applyBlock` / `foreignEntries`），但**当前磁盘文件没有重写**
    （按纪律，改 patch 要等 DSH 退出）。下次离线 `install`/`enable` 会自动规整；`disable` 也不会丢这行。
