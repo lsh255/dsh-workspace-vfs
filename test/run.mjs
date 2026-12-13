@@ -14,6 +14,7 @@ import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
 import { World, VfsError } from '../lib/vfs.js'
 import { assertFree, serviceHolder } from '../lib/handover.js'
+import { countSessionsByWorkspace } from '../lib/session-counts.js'
 
 let passed = 0
 let failed = 0
@@ -385,6 +386,55 @@ await test('an unchanged table plans no work', async () => {
   assert.deepEqual(plan.grantFixes, [])
   applyPrune(table, plan)
   assert.deepEqual(Object.keys(table).sort(), ['a', 'b'])
+})
+
+console.log('session counts')
+
+await test('a nested workspace owns its sessions and a sibling prefix does not', async () => {
+  const table = [
+    { id: 'parent', anchor: 'D:/work' },
+    { id: 'child', anchor: 'D:/work/proj' },
+  ]
+  const records = [
+    { header: { id: 's-child', cwd: 'D:/work/proj/sub', createdAt: 2 } },
+    { header: { id: 's-parent', cwd: 'D:/work/other', createdAt: 1 } },
+    // `D:/workbook` shares the string but not the directory boundary.
+    { header: { id: 's-other', cwd: 'D:/workbook', createdAt: 3 } },
+  ]
+  const counts = countSessionsByWorkspace(records, table)
+  assert.equal(counts.get('child').count, 1)
+  assert.equal(counts.get('parent').count, 1)
+  assert.deepEqual(counts.get('child').recent.map(row => row.id), ['s-child'])
+  assert.equal(counts.has('other'), false)
+})
+
+await test('counts are case-insensitive and keep the newest sessions', async () => {
+  const table = [{ id: 'w', anchor: 'D:\\Work\\Proj' }]
+  const records = [
+    { header: { id: 'old', cwd: 'd:/work/proj/a', createdAt: 10 } },
+    { header: { id: 'new', cwd: 'D:/WORK/PROJ', createdAt: 30 } },
+    { header: { id: 'mid', cwd: 'D:/work/proj/b', createdAt: 20 } },
+    { header: { id: 'newest', cwd: 'D:/work/proj/c', createdAt: 40 } },
+  ]
+  const entry = countSessionsByWorkspace(records, table).get('w')
+  assert.equal(entry.count, 4)
+  // Default sample keeps three, newest first.
+  assert.deepEqual(entry.recent.map(row => row.id), ['newest', 'new', 'mid'])
+  // A custom sample size is honoured.
+  assert.deepEqual(countSessionsByWorkspace(records, table, { sample: 1 }).get('w').recent.map(row => row.id), ['newest'])
+})
+
+await test('records without a usable header or cwd are skipped', async () => {
+  const table = [{ id: 'w', anchor: 'D:/w' }]
+  const counts = countSessionsByWorkspace([
+    null,
+    {},
+    { header: {} },
+    { header: { id: 'no-cwd', createdAt: 1 } },
+    { header: { id: 'ok', cwd: 'D:/w', createdAt: 2 } },
+  ], table)
+  assert.deepEqual([...counts.keys()], ['w'])
+  assert.equal(counts.get('w').count, 1)
 })
 
 await rm(base, { recursive: true, force: true })

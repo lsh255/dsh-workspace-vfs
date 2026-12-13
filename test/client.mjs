@@ -261,6 +261,24 @@ await test('the panel names list reads 无 when empty and joins with 、', async
 })
 
 /**
+ * Lift the readable-workspace label out of the bundle.
+ */
+function liftedVisibilityLabel() {
+  const match = /function visibilityLabel\(row\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'visibilityLabel(row) is in the bundle')
+  return new Function(match[0] + '\nreturn visibilityLabel')()
+}
+
+await test('a readable workspace shows its session count when the host reported one', async () => {
+  const label = liftedVisibilityLabel()
+  assert.equal(label({ title: 'vfs-demo', sessions: { count: 3, recent: [] } }), 'vfs-demo（3 个会话）')
+  // No count (missing service, or a workspace with no sessions) keeps the bare name.
+  assert.equal(label({ title: 'vfs-demo', sessions: { count: 0, recent: [] } }), 'vfs-demo')
+  assert.equal(label({ title: 'vfs-demo' }), 'vfs-demo')
+  assert.equal(label(undefined), '')
+})
+
+/**
  * Lift the live-status labeller out of the bundle.
  */
 function liftedPanelStatus() {
@@ -338,7 +356,11 @@ await test('the workspace section mirrors the sidebar chip and lists readable wo
   // The line is 名称 + 「当前 · 物理/虚拟 · 可写/只读」, exactly like the sidebar row.
   assert.ok(source.includes("'当前 · '"))
   assert.ok(source.includes('wst-panelChip'))
-  assert.ok(source.includes("'本区可读：'"))
+  // Each readable workspace is its own row, with a session count and a jump target.
+  assert.ok(source.includes("children: '本区可读'"))
+  assert.ok(source.includes('VisibilityLine'))
+  assert.ok(source.includes('panelOpenSession(recent[0].id)'))
+  assert.ok(source.includes('css.panelLine + " " + css.panelLink'))
   // Status is a coloured dot, never a word in the row.
   assert.ok(source.includes('panelDotRunning') && source.includes('panelDotWaiting') && source.includes('panelDotDone'))
   assert.ok(source.includes('title: row.status.label'))

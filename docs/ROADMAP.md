@@ -11,8 +11,8 @@
 | --- | --- |
 | 版本 | `0.3.0`（待打 tag `v0.3.0`；规则见 [VERSIONING](VERSIONING.md)） |
 | 宿主 | DSH 0.3.0-rc.1（桌面） |
-| 测试 | **183 条 / 9 个文件，全绿** |
-| 客户端 | 侧栏树 + 当前工作区角标 + 0.3 会话面板两节（工作区 / 会话） |
+| 测试 | **189 条 / 9 个文件，全绿** |
+| 客户端 | 侧栏树 + 当前工作区角标 + 0.3 会话面板两节（工作区 / 会话），树节点与活动行都有状态灯 |
 | 宿主 | bundle 接线、`/panel` 路由、`/state` `/pending` `/diff` 等 |
 
 ---
@@ -24,14 +24,14 @@
 | 面板落在 DSH 0.3 右上**会话面板** | ✅ |
 | 代理关系 = **缩进树**（祖先 → 本会话 → 子会话） | ✅ |
 | 会话行用**标题**，小字是**工作区名**，按工作区**分组**，最多 6 条 | ✅ |
-| 状态**只用灯**：红=运行中、黄=等审批、绿=已完成 | ✅（活动列表内） |
+| 状态**只用灯**：红=运行中、黄=等审批、绿=已完成 | ✅（活动列表 + 会话树每个节点） |
 | 工作区节 = 名称 + `当前 · 物理/虚拟 · 可写/只读` 药丸 + `本区可读` | ✅ |
-| 会话可见性 = **列表**（本区可读 / 可读本区） | ✅（只有工作区名，没有会话明细） |
+| 会话可见性 = **列表**（本区可读 / 可读本区） | ✅（本区可读带会话数、hover 标题、点击跳到最近会话） |
 | 活动时间线 = **装饰 DSH 已有活动**（不另建事件流） | ❌ 未做 |
-| 实时状态"两处都放"（侧栏 + 面板） | ◐ 侧栏有；面板里当前会话行还没有 |
+| 实时状态"两处都放"（侧栏 + 面板） | ✅（侧栏角标 + 面板树/活动行） |
 | 数据保留 = 内存 + 审计回放 | ❌ 未做（依赖时间线） |
 | 沙箱失败 **有 provider 就 fail-closed** | ❌ 未做 |
-| 先用**现有 Git 安装能力** + 定 tag/版本规范 | ❌ 未做 |
+| 先用**现有 Git 安装能力** + 定 tag/版本规范 | ◐ 版本规范已落地；Git 安装验收与首个 tag 待做 |
 
 ---
 
@@ -39,12 +39,7 @@
 
 ### P0 会话面板闭环（用户正在等）
 
-1. **当前会话自身也要有状态灯**
-   - 现状：活动列表的行有灯，`本会话` 行、祖先/子代行没有。
-   - 做法：`AgentsPanelSection` 里给每个树节点查同一个 `statuses` 快照，沿用 `panelStatusOf()` + `.wst-panelDot*`。
-   - 验收：跑一个任务时本会话行红、等审批黄、回合结束绿；子代理运行时父行仍红。
-
-2. **活动时间线：装饰 DSH 已有活动**
+1. **活动时间线：装饰 DSH 已有活动**
    - 结论（已调研）：面板把工具调用等活动渲染成 `conversation.session.panel.activity.*` 的 **keyed** 槽位，键是 activity 的 `id`；
      插件可以为某个 activity id 提供 `item.details`（hover 卡片正文）、`item.status`（自定义图标）、`item.content`（展开体）、`item.actions`。
    - 缺的前置：**枚举内置 activity id**（从 `@deepseek-ai/dsh-client-ui-session-panel` 的注册处 / `sessionPanelActivities` 查），
@@ -52,30 +47,23 @@
    - 建议顺序：先只做 `item.details` 给工具调用追加一行"工作区 · 物理/虚拟 · 可写"，拿到 id 后再谈 `status`。
    - 验收：面板活动条目 hover 能看到工作区行；没有数据时不留空块。
 
-3. **会话可见性明细**
-   - 现状：只有工作区名列表。
-   - 做法：`/panel` 的 `visibility` 增加每个工作区的会话数或前几条会话标题（按需展开），客户端点开一行显示。
-   - 验收：`本区可读：vfs-demo（3 个会话）`，点开可跳到会话。
-
 ### P1 隔离与健壮性（docs 原有待办）
 
-4. **沙箱 fail-closed**：只对"provider 存在但 confine 抛错"失败（`SANDBOX_UNAVAILABLE` / `SANDBOX_PREPARATION_FAILED` / `SANDBOX_INVALID_ROOT`），
+2. **沙箱 fail-closed**：只对"provider 存在但 confine 抛错"失败（`SANDBOX_UNAVAILABLE` / `SANDBOX_PREPARATION_FAILED` / `SANDBOX_INVALID_ROOT`），
    没有 provider 时仍诚实降级并审计。入口 `lib/runner.js` 的 `confineFor`；补 `test/runner.mjs`。
-5. **runner 沙箱 root 稳定化**：`workspaceRoot` 用 `scratch/<wsId>` 而不是每次 run 的 `run-*/work`，避免 windows-acl 常驻 SID/ACE 增长。入口 `lib/runner.js`。
-6. **`fs.writeBytes`**：`plugin/fs.js` 未实现（基类默认拒绝）。`World.writeText` 已接受 `Uint8Array`，实现成本低。
-7. **`host:` targetKey 冲突**：宿主目标的 key 是 `host:<vpath>`，不同盘符同路径会撞观察键；改用 `wsId + hostPath`。
-8. **`applyHunks` 忽略 `isEndOfFile`**：末端锚点的补丁会被宽松匹配。
-9. **挂载来源校验**：拒绝把挂载指向别的工区锚点内部（递归/遮蔽）。
-10. **prune 时孤儿 overlay/state 移到 `trash/`**：现在只删表行。
-11. **POSIX 适配**：大小写、盘符、`/` 根边界；目前只有 Windows 实测。
-12. **`engines.node` 收紧到 `>=24.22.3`**：与宿主一致（`engines.dsh` 已覆盖 0.3.0-rc.1）。
+3. **runner 沙箱 root 稳定化**：`workspaceRoot` 用 `scratch/<wsId>` 而不是每次 run 的 `run-*/work`，避免 windows-acl 常驻 SID/ACE 增长。入口 `lib/runner.js`。
+4. **`fs.writeBytes`**：`plugin/fs.js` 未实现（基类默认拒绝）。`World.writeText` 已接受 `Uint8Array`，实现成本低。
+5. **`host:` targetKey 冲突**：宿主目标的 key 是 `host:<vpath>`，不同盘符同路径会撞观察键；改用 `wsId + hostPath`。
+6. **`applyHunks` 忽略 `isEndOfFile`**：末端锚点的补丁会被宽松匹配。
+7. **挂载来源校验**：拒绝把挂载指向别的工区锚点内部（递归/遮蔽）。
+8. **prune 时孤儿 overlay/state 移到 `trash/`**：现在只删表行。
+9. **POSIX 适配**：大小写、盘符、`/` 根边界；目前只有 Windows 实测。
 
 ### P2 分发
 
-13. **Git 源安装 + 版本规范**
-    - 现状：DSH 插件市场已支持 Git 仓库来源；本包 `dsh.bundle.patch` 就绪，理论上贴仓库 URL 即可装。
-    - 待做：README 增"从 Git 安装"一节；定 tag 规则（`v0.3.x` 语义化，行为变化才升 minor）；市场里的版本/回滚说明。
-    - 验收：在干净 profile 里用市场 Git 源装一次、升级一次、回滚一次。
+10. **Git 源安装收尾**：版本规范已落地（[VERSIONING](VERSIONING.md)：`vX.Y.Z` tag、发布清单、回滚语义），
+    还差 README 的"从 Git 安装"一节、干净 profile 上的装/升/回滚验收，以及首个 `v0.3.0` tag。
+    - 验收：干净 profile 里用市场 Git 源装一次、升级一次、回滚一次。
 
 ---
 
@@ -86,7 +74,7 @@
 | `client.js` | F5 | 看侧栏角标 / 面板两节 |
 | `plugin/routes.js`、`index.js`、`lib/` | 重启 DSH | `GET /panel`、面板数据 |
 | `cordis.patch.yml` / manifest | 退出 DSH → `node tools/install.mjs` → 启动 | 插件页可见、7 个组件 active |
-| 测试 | — | `node test/run.mjs` … 九个文件（183 条） |
+| 测试 | — | `node test/run.mjs` … 九个文件（189 条） |
 
 ---
 

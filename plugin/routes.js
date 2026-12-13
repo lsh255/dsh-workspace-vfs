@@ -13,6 +13,7 @@ import { joinVPath } from '../lib/paths.js'
 import { mountEnvKeys, normalizeMountEnv } from '../lib/mount-env.js'
 import { commandImpact, emptyPolicy, isHidden, mergeEffective, normalizePolicy, policyChain } from '../lib/policy.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
+import { countSessionsByWorkspace } from '../lib/session-counts.js'
 
 const PREFIX = '/dsh-workspace-vfs'
 const MARKER = '.dsh-workspace-vfs'
@@ -457,6 +458,7 @@ export function apply(ctx) {
       if (req.method === 'GET' && action === '/panel') {
         const sessionId = url.searchParams.get('sessionId') ?? ''
         const sessions = ctx.get('sessions')
+        const query = ctx.get('sessionQuery')
         const header = sessionId !== '' && sessions !== undefined && sessions !== null && typeof sessions.get === 'function'
           ? sessions.get(sessionId)?.header
           : undefined
@@ -489,16 +491,54 @@ export function apply(ctx) {
                 total: diff.added.length + diff.modified.length + diff.deleted.length,
               },
             }
+            const canReadIds = known(grants.canRead)
+            const readableByIds = known(grants.readableBy)
+            // Session counts are a display fact and a best-effort read: a missing
+            // or failing session service leaves the list showing names only.
+            const counts = new Map()
+            if (canReadIds.length > 0 && query !== undefined && query !== null && typeof query.listSessions === 'function') {
+              try {
+                const records = await query.listSessions(undefined)
+                const table = svc.store.entries().map(([id, row]) => ({ id, anchor: row.anchor }))
+                for (const [id, entry] of countSessionsByWorkspace(records, table)) counts.set(id, entry)
+              } catch { /* counts are advisory */ }
+            }
             visibility = {
-              canRead: known(grants.canRead).map(id => ({ id, title: titleOf(id) })),
-              readableBy: known(grants.readableBy).map(id => ({ id, title: titleOf(id) })),
+              // Only the readable direction carries counts: the other direction
+              // names workspaces that may read us, whose activity is theirs.
+              canRead: canReadIds.map(id => ({
+                id,
+                title: titleOf(id),
+                ...(counts.has(id) ? { sessions: counts.get(id) } : {}),
+              })),
+              readableBy: readableByIds.map(id => ({ id, title: titleOf(id) })),
+            }
+            // Titles for the recent sessions the tooltip lists and the row opens.
+            const recentIds = [...new Set(visibility.canRead
+              .flatMap(row => (row.sessions === undefined ? [] : row.sessions.recent.map(sample => sample.id))))]
+            const recentTitles = new Map()
+            if (recentIds.length > 0 && query !== undefined && query !== null && typeof query.readTitleSnapshots === 'function') {
+              try {
+                const snapshots = await query.readTitleSnapshots(recentIds)
+                for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+                  if (snapshot === null || snapshot === undefined || typeof snapshot.sessionId !== 'string') continue
+                  const title = snapshot.status === 'fulfilled' && snapshot.value !== undefined ? snapshot.value?.title?.title : undefined
+                  if (typeof title === 'string' && title !== '') recentTitles.set(snapshot.sessionId, title)
+                }
+              } catch { /* titles are best effort */ }
+            }
+            for (const row of visibility.canRead) {
+              if (row.sessions === undefined) continue
+              row.sessions.recent = row.sessions.recent.map(sample => ({
+                id: sample.id,
+                title: recentTitles.get(sample.id) ?? String(sample.id).slice(0, 12),
+              }))
             }
           }
         }
         // The agent tree needs the (optional) session query service; without it
         // the section simply renders nothing.
         let agents = null
-        const query = ctx.get('sessionQuery')
         if (sessionId !== '' && query !== undefined && query !== null && typeof query.traceSession === 'function') {
           try {
             const workspaceOfCwd = async (hostCwd) => {

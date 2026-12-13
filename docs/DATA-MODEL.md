@@ -212,7 +212,13 @@
     "pending": { "added": 0, "modified": 1, "deleted": 0, "total": 1 }
   },
   "visibility": {
-    "canRead": [{ "id": "…", "title": "demo2" }],
+    "canRead": [{
+      "id": "…", "title": "demo2",
+      "sessions": {
+        "count": 3,
+        "recent": [{ "id": "session-…", "title": "检查并写入 test2.txt" }]
+      }
+    }],
     "readableBy": [{ "id": "…", "title": "DSH_workspace" }]
   },
   "agents": {
@@ -224,6 +230,11 @@
   }
 }
 ```
+
+`visibility.canRead` 的每一行可能带 `sessions`：`count` 是该工作区锚点内的会话数，`recent` 是最近三条
+（按 `createdAt` 倒序，默认样本 3 条）。归属按 cwd、**最长锚点优先**，所以子工作区的会话不会被父重复计数；
+也只对 `canRead`（本区可读）方向统计，`readableBy`（谁能读我）只有名字——那些工作区的活动不属于本区。
+这一段是 best-effort：会话服务缺席或读失败时退回纯名字，不影响面板其余部分。
 
 `Row`（`/state` 的一行）：
 
