@@ -15,7 +15,7 @@
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
 | 安装 | profile `node_modules/dsh-workspace-vfs` → junction → 源码目录 |
 | 接线 | 包内 `cordis.patch.yml`（`dsh.bundle.patch`）+ profile 的 `dsh.profile.bundles` |
-| 测试 | **177 条 / 9 个文件，全绿** |
+| 测试 | **179 条 / 9 个文件，全绿** |
 | 平台 | 仅 Windows 实测；POSIX 未验证 |
 | 数据 | 4 个工作区（见 §5） |
 
@@ -62,12 +62,14 @@ node test/run.mjs                         # 其余八个文件同理
 | bundle 化 | `dsh.bundle.patch` + `dsh.profile.bundles` 选中；插件页可识别；安装不再需要 `.cmd` | ✅ |
 | 热启用护栏 | `lib/handover.js` 的 `assertFree()`：stock provider 还占着 `fs`/`shell`/`spillStore` 时给出 "Restart DSH" 提示，而不是裸的重复注册 | ✅ |
 | 提交语义 | `commit` 发布后重挂基线；`/diff` 按指纹比较；`/pending` + 未提交角标 | ✅ |
+| 当前工作区角标 | 侧栏当前会话所在行显示 `当前 · 直通/虚拟 · 可写/只读`（含临时），随对话切换 | ✅ |
 
 最近提交：
 
 | 提交 | 内容 |
 | --- | --- |
-| 本轮 | 热启用护栏（`lib/handover.js` + fs/shell/spill 的 `apply`），177 测试 |
+| 本轮 | 当前工作区角标（`client.js` 的 `describeWorkspaceStatus` + `refreshStatus`），179 测试 |
+| `0fd4ec5` | 热启用护栏（`lib/handover.js` + fs/shell/spill 的 `apply`），177 测试 |
 | `400e190` | bundle 化：包内补丁层、离线安装器（`--check`）、删除 `.cmd` 与受管块机制，174 测试 |
 | `c34c30a` | 0.3.0 适配（fs.sandboxMode / spill 属主 / commit rebase / 未提交角标），181 测试 |
 | `5fb6a6d` | 挂载凭据在审计 argv 里脱敏 |
@@ -140,7 +142,7 @@ node test/run.mjs                         # 其余八个文件同理
 1. **旧受管块已不再使用**：仓库里删掉了 `tools/patch-block.mjs` / `tools/profile-patch.mjs` 与所有 `.cmd`。
    本机 profile 里若还残留 `>>> dsh-workspace-vfs (managed block) >>>` 段，退出 DSH 后跑一次
    `node tools/install.mjs` 即可迁走；用户自己的行会被保留。
-2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（177 条）。
+2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（179 条）。
 3. **重启纪律**：宿主侧改动一次重启，只有 `client.js` 可以 F5；不要让用户为同一批改动重启两次。
 4. **不要用插件页热启用本 bundle**：它替换 `ctx.fs`/`ctx.shell`/`ctx.spillStore`，热重载时旧 provider 还在，
    `assertFree()` 会拒绝并提示 "Restart DSH"。正确流程始终是：退出 DSH → `node tools/install.mjs`（或改代码）→ 启动。

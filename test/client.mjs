@@ -209,6 +209,34 @@ await test('both summaries are fed every workspace name the host reported', asyn
   assert.equal(source.match(/setPeerNames\(namesOf\(body\.workspaces\)\)/g).length, 2)
 })
 
+/**
+ * Lift the current-workspace label out of the bundle and exercise the status rules.
+ */
+function liftedWorkspaceStatus() {
+  const match = /function describeWorkspaceStatus\(status\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'describeWorkspaceStatus(status) is in the bundle')
+  return new Function(match[0] + '\nreturn describeWorkspaceStatus')()
+}
+
+await test('the current-workspace chip states kind, access and a temporary frame', async () => {
+  const label = liftedWorkspaceStatus()
+  assert.equal(label({ kind: 'passthrough', access: 'write', temporary: 0 }), '直通 · 可写')
+  assert.equal(label({ kind: 'virtual', access: 'read', temporary: 0 }), '虚拟 · 只读')
+  assert.equal(label({ kind: 'virtual', access: 'read', temporary: 2 }), '虚拟 · 只读 · 临时')
+  assert.equal(label(undefined), undefined)
+})
+
+await test('the chip is drawn only for the workspace that owns the open conversation', async () => {
+  assert.ok(source.includes('wst-currentBadge'))
+  assert.ok(source.includes('currentStatus === void 0 ? null'))
+  // It follows the conversation: the owner is derived from the current session.
+  assert.ok(source.includes('view.sessionIds.includes(current)'))
+  // Status comes from /state, refreshed when the access switch or the chain changes.
+  assert.ok(source.includes('refreshStatus'))
+  assert.ok(source.includes("cache: 'no-store'"))
+  assert.ok(source.includes('refreshStatus();'))
+})
+
 console.log('')
 console.log('passed=' + passed + ' failed=' + failed)
 if (failed > 0) process.exitCode = 1

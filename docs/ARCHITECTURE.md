@@ -98,7 +98,7 @@ README 和审计里都明说（记 `unconfined: true`）。
 | `plugin/tools-search.js` | `glob` / `grep` 的虚拟实现，按 agent scope 注册 | `apply()` |
 | `plugin/tools-session.js` | 5 个会话工具，按读矩阵授权 | `apply()` |
 | `plugin/routes.js` | 客户端用的 HTTP 路由 + 对账/收养 | `apply()` |
-| `client.js` | 侧栏树 + 四个对话框 + 未提交角标（**发布用 bundle，直接改这里**） | `dsh.client` bundle |
+| `client.js` | 侧栏树 + 四个对话框 + 未提交角标 + 当前工作区角标（**发布用 bundle，直接改这里**） | `dsh.client` bundle |
 | `tools/install.mjs` | 离线安装：备份 → 声明 link → import 验证 → 迁移旧块 → 选中 bundle | — |
 | `tools/verify.mjs` | 从 profile 真实 import 全部入口 | `verifyInstalled` |
 | `cordis.patch.yml` | **本包的 bundle 补丁层**：停用宿主 provider、插入自己的行 | `dsh.bundle.patch` |
@@ -227,7 +227,10 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 - 权限面板是唯一提交入口：挂载、授权、访问模式、diff（逐文件 +/~/−）、提交/丢弃；
 - **未提交角标**：轮询 `GET /pending`（5s + 焦点/可见性/会话列表变化触发，`no-store`），
   有改动的行显示「N 未提交」，点开就是同一个权限面板；
-- 直通工作区在行内标「直通」，hover 说明"读写直接落盘，没有文件权限隔离"。
+- 直通工作区在行内标「直通」，hover 说明"读写直接落盘，没有文件权限隔离"；
+- **当前对话角标**：当前会话所在的工作区行显示 `当前 · 直通/虚拟 · 可写/只读`（有临时帧时加 `· 临时`）。
+  归属由 `currentSessionId()` 推出，切换对话时角标跟着换行；内容来自 `GET /state` 的
+  `kind` / `effectiveAccess` / `temporary`，改访问档位或撤销临时帧后立刻刷新。
 
 `client.js` 是发布用 bundle（没有构建链），改完 **F5** 生效。
 
@@ -250,7 +253,7 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 
 ## 9. 质量面
 
-- **177 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
+- **179 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
 - 关键行为都有真机验证记录（沙箱 EPERM、只读 preset 拦截文件写、溢写落盘、策略拒绝、挂载凭据注入等）；
 - 工具 schema 单独测形状：`parameters` 必须是 JSON Schema object root。
 
