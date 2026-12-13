@@ -240,7 +240,7 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 | 会话 | 同槽位（id `workspace-vfs-agents`） | 祖先 → 本会话 → 子孙的缩进树（标题 + 工作区名，点击切换）；根会话再列「活动会话」：按工作区分组、最多 6 条、右侧红/黄/绿灯（运行中 / 等审批 / 已完成），无文字 |
 
 两节都读 `GET /panel?sessionId=`（每次打开/切换会话一次，`no-store`）；`sessionQuery` 不可用时
-`agents` 为 `null`，会话节整块不渲染。状态来自宿主 `uiSession.sessionStatus`
+`agents` 为 `null`，智能体状态节整块不渲染。状态来自宿主 `uiSession.sessionStatus`
 （`running` / `pendingInteraction` / `completionUnread`）；父会话等待子代理时仍 `running`，
 因此"整棵子树完成才转绿"是自然结果。点击跳转用 `uiWorkspace.openSession`（回退 `sessions.open`）。
 

@@ -61,7 +61,7 @@ await test('apply fills the sidebar slot without throwing', async () => {
   // Two sections fill the 0.3 Session panel.
   const sections = slotsRegistered.filter(row => row.options.name === 'conversation.session.panel.section')
   assert.deepEqual(sections.map(row => row.options.id), ['workspace-vfs', 'workspace-vfs-agents'])
-  assert.deepEqual(sections.map(row => row.options.label()), ['工作区', '会话'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['工作区', '智能体状态'])
   assert.equal(typeof sections[1].component, 'function')
   // Two unoccupied activity detail cells get a workspace line.
   const details = slotsRegistered.filter(row => row.options.name === 'conversation.session.panel.activity.item.details')
@@ -401,7 +401,7 @@ await test('the Session panel sections read /panel and open a session on click',
   assert.ok(source.includes('useSessionStatuses'))
   assert.ok(source.includes('statusOf, 7)'))
   assert.ok(source.includes('css.panelGroupName'))
-  assert.ok(source.includes("label: () => '会话'"))
+  assert.ok(source.includes("label: () => '智能体状态'"))
   assert.ok(source.includes('WorkspacePanelSection') && source.includes('AgentsPanelSection'))
 })
 

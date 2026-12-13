@@ -569,7 +569,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The 会话 list: at most `limit` rows, sessions with a live agent first,
+     * The 智能体状态 list: at most `limit` rows, sessions with a live agent first,
      * grouped by workspace in first-seen order. The current session is pinned
      * on top so a workspace with one conversation still shows a row.
      */
@@ -609,9 +609,9 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The "会话" section: at most seven conversations, sessions with a live
-     * agent first, grouped by workspace; then the agent relationship when this
-     * conversation has one.
+     * The "智能体状态" section: at most seven conversations, sessions with a live
+     * agent first, grouped by workspace. The lamp is an agent state, so the
+     * section is named for agents rather than for the conversations it lists.
      */
     function AgentsPanelSection(props) {
       const data = usePanelData(props.sessionId);
@@ -2327,7 +2327,7 @@ window.__ModuleLoader__.load({
           name: "conversation.session.panel.section",
           id: "workspace-vfs-agents",
           order: 21,
-          label: () => '会话'
+          label: () => '智能体状态'
         }, AgentsPanelSection));
         // Decorate the activity items the panel already renders. Their details
         // cells are unoccupied; `background-jobs` ships its own, so it stays
