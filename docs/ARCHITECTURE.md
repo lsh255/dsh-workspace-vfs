@@ -236,11 +236,13 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 
 | 节 | 槽位 | 内容 |
 | --- | --- | --- |
-| 工作区 | `conversation.session.panel.section`（id `workspace-vfs`） | 工作区名、`物理/虚拟 · 可写/只读（临时）· N 未提交`、`本区可读` / `可读本区` 两行 |
-| 代理 | 同槽位（id `workspace-vfs-agents`） | 祖先 → 本会话 → 子孙的缩进树，节点带工作区名，点击切到那条会话 |
+| 工作区 | `conversation.session.panel.section`（id `workspace-vfs`） | 一行 `工作区名 + 药丸（当前 · 物理/虚拟 · 可写/只读）`，下面 `本区可读：…`（`可读本区` 非空时才显示） |
+| 会话 | 同槽位（id `workspace-vfs-agents`） | 祖先 → 本会话 → 子孙的缩进树（标题 + 工作区名，点击切换）；根会话再列「活动会话」：按工作区分组、最多 6 条、右侧红/黄/绿灯（运行中 / 等审批 / 已完成），无文字 |
 
 两节都读 `GET /panel?sessionId=`（每次打开/切换会话一次，`no-store`）；`sessionQuery` 不可用时
-`agents` 为 `null`，代理节整块不渲染。点击跳转用宿主 `uiWorkspace.openSession`（回退 `sessions.open`）。
+`agents` 为 `null`，会话节整块不渲染。状态来自宿主 `uiSession.sessionStatus`
+（`running` / `pendingInteraction` / `completionUnread`）；父会话等待子代理时仍 `running`，
+因此"整棵子树完成才转绿"是自然结果。点击跳转用 `uiWorkspace.openSession`（回退 `sessions.open`）。
 
 `client.js` 是发布用 bundle（没有构建链），改完 **F5** 生效。
 

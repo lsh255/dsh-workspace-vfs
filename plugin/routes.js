@@ -501,15 +501,15 @@ export function apply(ctx) {
         const query = ctx.get('sessionQuery')
         if (sessionId !== '' && query !== undefined && query !== null && typeof query.traceSession === 'function') {
           try {
-            const trace = await query.traceSession(sessionId, undefined)
-            const workspaceOf = async (record) => {
-              const recordCwd = record !== undefined && record.header !== undefined && typeof record.header.cwd === 'string' ? record.header.cwd : ''
-              if (recordCwd === '') return null
-              const found = await svc.workspaceForPath(recordCwd)
+            const workspaceOfCwd = async (hostCwd) => {
+              if (typeof hostCwd !== 'string' || hostCwd === '') return null
+              const found = await svc.workspaceForPath(hostCwd)
               if (found === undefined) return null
               const row = svc.store.get(found.wsId)
               return row !== undefined && typeof row.title === 'string' && row.title !== '' ? row.title : String(found.wsId).slice(0, 8)
             }
+            const workspaceOf = (record) => workspaceOfCwd(record !== undefined && record.header !== undefined ? record.header.cwd : '')
+            const trace = await query.traceSession(sessionId, undefined)
             const descendants = []
             const walk = async (nodes, depth) => {
               for (const node of nodes) {
@@ -531,7 +531,54 @@ export function apply(ctx) {
                 workspace: await workspaceOf(record),
               })
             }
-            agents = { sessionId, ancestors, descendants }
+            // A root conversation also lists other sessions; the client keeps the
+            // ones with agent activity. Children already show their tree.
+            let all = null
+            if (ancestors.length === 0 && typeof query.listSessions === 'function') {
+              try {
+                const records = await query.listSessions(undefined)
+                const rows = (Array.isArray(records) ? records : [])
+                  .filter(record => record !== null && record !== undefined && record.header !== undefined && typeof record.header.id === 'string')
+                  .sort((left, right) => Number(right.header.createdAt ?? 0) - Number(left.header.createdAt ?? 0))
+                  .slice(0, 200)
+                const seen = new Set([sessionId])
+                all = []
+                for (const record of rows) {
+                  if (seen.has(record.header.id)) continue
+                  seen.add(record.header.id)
+                  all.push({
+                    id: record.header.id,
+                    cwd: typeof record.header.cwd === 'string' ? record.header.cwd : '',
+                    workspace: await workspaceOf(record),
+                  })
+                }
+              } catch {
+                all = null
+              }
+            }
+            // Titles are best effort: a session without one keeps its short id.
+            const titles = new Map()
+            const ids = [sessionId, ...ancestors.map(row => row.id), ...descendants.map(row => row.id), ...(all === null ? [] : all.map(row => row.id))]
+            if (typeof query.readTitleSnapshots === 'function' && ids.length > 0) {
+              try {
+                const snapshots = await query.readTitleSnapshots(ids)
+                for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+                  if (snapshot === null || snapshot === undefined || typeof snapshot.sessionId !== 'string') continue
+                  const title = snapshot.status === 'fulfilled' && snapshot.value !== undefined ? snapshot.value?.title?.title : undefined
+                  if (typeof title === 'string' && title !== '') titles.set(snapshot.sessionId, title)
+                }
+              } catch { /* titles are best effort */ }
+            }
+            const withTitle = row => ({ ...row, title: titles.get(row.id) ?? String(row.id).slice(0, 12) })
+            agents = {
+              sessionId,
+              title: titles.get(sessionId) ?? String(sessionId).slice(0, 12),
+              ancestors: ancestors.map(withTitle),
+              descendants: descendants.map(withTitle),
+              // Recent sessions (up to 200) for the root conversation's grouped
+              // activity list; the client filters by live status.
+              sessions: all === null ? null : all.map(withTitle),
+            }
           } catch {
             agents = null
           }

@@ -217,8 +217,10 @@
   },
   "agents": {
     "sessionId": "…",
-    "ancestors": [{ "id": "…", "cwd": "…", "workspace": "DSH_workspace" }],
-    "descendants": [{ "id": "…", "cwd": "…", "depth": 1, "workspace": "vfs-demo" }]
+    "title": "会话标题",
+    "ancestors": [{ "id": "…", "title": "上级标题", "cwd": "…", "workspace": "DSH_workspace" }],
+    "descendants": [{ "id": "…", "title": "子会话标题", "cwd": "…", "depth": 1, "workspace": "vfs-demo" }],
+    "sessions": [{ "id": "…", "title": "另一条会话", "cwd": "…", "workspace": "demo2" }]
   }
 }
 ```

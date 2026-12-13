@@ -260,6 +260,25 @@ await test('the panel names list reads 无 when empty and joins with 、', async
   assert.equal(panelNames([{ title: 'vfs-demo' }, { title: 'demo2' }]), 'vfs-demo、demo2')
 })
 
+/**
+ * Lift the live-status labeller out of the bundle.
+ */
+function liftedPanelStatus() {
+  const match = /function panelStatusOf\(status\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'panelStatusOf(status) is in the bundle')
+  return new Function(match[0] + '\nreturn panelStatusOf')()
+}
+
+await test('a session status maps to 运行中 / 等审批 / 刚完成', async () => {
+  const label = liftedPanelStatus()
+  assert.deepEqual(label({ running: true }), { key: 'running', label: '运行中' })
+  assert.deepEqual(label({ running: false, pendingInteraction: {} }), { key: 'waiting', label: '等审批' })
+  assert.deepEqual(label({ running: false, completionUnread: true }), { key: 'done', label: '刚完成' })
+  assert.deepEqual(label({ running: false, completionUnread: true, completionFailed: true }), { key: 'done', label: '刚失败' })
+  assert.equal(label({ running: false }), null)
+  assert.equal(label(undefined), null)
+})
+
 await test('the Session panel sections read /panel and open a session on click', async () => {
   // One host read feeds both sections; the route carries the session id.
   assert.ok(source.includes('/dsh-workspace-vfs/panel?sessionId='))
@@ -269,7 +288,32 @@ await test('the Session panel sections read /panel and open a session on click',
   assert.ok(source.includes("kind: \"ancestor\""))
   assert.ok(source.includes("kind: \"self\""))
   assert.ok(source.includes("kind: \"child\""))
+  // Rows show the session title, not the raw id.
+  assert.ok(source.includes('labelOf(row)'))
+  assert.ok(source.includes('agents.title'))
+  // Live conversations are grouped by workspace, six rows at most.
+  assert.ok(source.includes("children: '活动会话'"))
+  assert.ok(source.includes('agents.sessions'))
+  assert.ok(source.includes('useSessionStatuses'))
+  assert.ok(source.includes('shown >= 6'))
+  assert.ok(source.includes('css.panelGroupName'))
+  assert.ok(source.includes("label: () => '会话'"))
   assert.ok(source.includes('WorkspacePanelSection') && source.includes('AgentsPanelSection'))
+})
+
+await test('the workspace section mirrors the sidebar chip and lists readable workspaces', async () => {
+  // The line is 名称 + 「当前 · 物理/虚拟 · 可写/只读」, exactly like the sidebar row.
+  assert.ok(source.includes("'当前 · '"))
+  assert.ok(source.includes('wst-panelChip'))
+  assert.ok(source.includes("'本区可读：'"))
+  // Status is a coloured dot, never a word in the row.
+  assert.ok(source.includes('panelDotRunning') && source.includes('panelDotWaiting') && source.includes('panelDotDone'))
+  assert.ok(source.includes('title: row.status.label'))
+  assert.equal(source.includes('children: row.status.label'), false)
+  // The status hook must stay above the early return: a conditional hook drops the section.
+  const hookAt = source.indexOf('const statuses = useSessionStatuses()')
+  const returnAt = source.indexOf('if (agents === null || agents === void 0) return null;', hookAt - 400)
+  assert.ok(hookAt !== -1 && returnAt !== -1 && hookAt < returnAt, 'useSessionStatuses runs before the early return')
 })
 
 console.log('')
