@@ -584,9 +584,13 @@ export function apply(ctx) {
                   .sort((left, right) => Number(right.header.createdAt ?? 0) - Number(left.header.createdAt ?? 0))
                   .slice(0, 200)
                 const seen = new Set([sessionId])
+                // Archived sessions are hidden from every grouping surface, and a
+                // deleted one is not listed at all; keep both out of the panel.
+                const registry = ctx.get('workspaceRegistry')
+                const archived = new Set(Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : [])
                 all = []
                 for (const record of rows) {
-                  if (seen.has(record.header.id)) continue
+                  if (seen.has(record.header.id) || archived.has(record.header.id)) continue
                   seen.add(record.header.id)
                   all.push({
                     id: record.header.id,
