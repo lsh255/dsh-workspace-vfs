@@ -231,7 +231,12 @@
 }
 ```
 
-`agents.sessions` 是**进程能列出的全部会话**（按创建时间倒序，最多 200 条，含当前会话之外的条目），n面板用它拼出「本工作区会话列表」（客户端按 `workspace` 过滤）与「跨工作区活动会话」（按实时状态过滤）。n它在根会话和子会话里都会返回，不再只对根会话生效；`workspaceRegistry.archivedSessionIds` 里的会话已剔除，删除的会话本来就不在列表里。nn`visibility.canRead` 的每一行可能带 `sessions`：`count` 是该工作区锚点内的会话数，`recent` 是最近三条
+`agents.sessions` 是**工作区记账内的会话**：`workspaceRegistry.list()` 每个工作区的 `sessionIds`，再剔除
+`archivedSessionIds`，按创建时间倒序、最多 200 条。只从 `sessionQuery.listSessions()` 取会把"已从工作区移除、
+日志还在"的会话复活，所以归属以 registry 记账为准（`workspace` 字段也来自 registry 标题）。
+`ancestors`／`descendants` 仍在载荷里，面板目前不再渲染代理树。
+
+`visibility.canRead` 的每一行可能带 `sessions`：`count` 是该工作区锚点内的会话数，`recent` 是最近三条
 （按 `createdAt` 倒序，默认样本 3 条）。归属按 cwd、**最长锚点优先**，所以子工作区的会话不会被父重复计数；
 也只对 `canRead`（本区可读）方向统计，`readableBy`（谁能读我）只有名字——那些工作区的活动不属于本区。
 这一段是 best-effort：会话服务缺席或读失败时退回纯名字，不影响面板其余部分。

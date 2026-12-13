@@ -585,18 +585,31 @@ export function apply(ctx) {
                   .slice(0, 200)
                 const seen = new Set([sessionId])
                 // Archived sessions are hidden from every grouping surface, and a
-                // deleted one is not listed at all; keep both out of the panel.
+                // session removed from its workspace keeps its log file — so the
+                // registry's per-workspace accounting is the only membership that
+                // decides what the panel may list.
                 const registry = ctx.get('workspaceRegistry')
                 const archived = new Set(Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : [])
+                const accounted = new Map()
+                if (registry !== undefined && registry !== null && typeof registry.list === 'function') {
+                  try {
+                    for (const entity of registry.list()) {
+                      const owner = typeof entity?.title === 'string' && entity.title !== '' ? entity.title : String(entity?.path ?? '')
+                      for (const id of Array.isArray(entity?.sessionIds) ? entity.sessionIds : []) accounted.set(id, owner)
+                    }
+                  } catch { accounted.clear() }
+                }
                 all = []
                 for (const record of rows) {
-                  if (seen.has(record.header.id) || archived.has(record.header.id)) continue
-                  seen.add(record.header.id)
+                  const id = record.header.id
+                  if (seen.has(id) || archived.has(id)) continue
+                  if (accounted.size > 0 && !accounted.has(id)) continue
+                  seen.add(id)
                   all.push({
-                    id: record.header.id,
+                    id,
                     cwd: typeof record.header.cwd === 'string' ? record.header.cwd : '',
                     createdAt: Number(record.header.createdAt ?? 0),
-                    workspace: await workspaceOf(record),
+                    workspace: accounted.has(id) ? accounted.get(id) : await workspaceOf(record),
                   })
                 }
               } catch {

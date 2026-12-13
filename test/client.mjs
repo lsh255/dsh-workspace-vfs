@@ -324,15 +324,14 @@ await test('the dot colour follows running / waiting / done', async () => {
   assert.equal(dot({ key: 'other' }), 'wst-panelDot wst-panelDotDone')
 })
 
-await test('every session tree node, including the current one, carries the status dot', async () => {
-  // One status lookup feeds the session rows and the tree rows alike.
+await test('every conversation row reads the same status lookup', async () => {
+  // One lookup feeds every row; the dot helper is the only renderer.
   assert.ok(source.includes('const statusOf = (id) =>'))
   const lookups = (source.match(/statusOf\(row\.id\)/g) ?? []).length
-  assert.equal(lookups >= 2, true, 'session rows and tree rows both read the status table')
-  // Both renderers share one dot helper, so the colours cannot drift apart.
+  assert.equal(lookups >= 1, true, 'the session rows read the status table')
   assert.ok(source.includes('panelDotClass(status)'))
   const renderers = (source.match(/panelDotClass\(/g) ?? []).length
-  assert.equal(renderers >= 3, true, 'definition plus the session-list and tree call sites')
+  assert.equal(renderers >= 2, true, 'definition plus the session-list call site')
 })
 
 /**
@@ -381,8 +380,6 @@ await test('a row without a live agent renders no lamp at all', async () => {
   // Both renderers guard the dot with `status === null ? null :`, so an idle
   // conversation gets no grey placeholder.
   assert.equal((source.match(/status === null \? null :/g) ?? []).length >= 2, true)
-  assert.ok(source.includes("children: '代理'"))
-  assert.ok(source.includes('treeRows.length > 1'))
   assert.ok(source.includes('"session:" + row.id'))
   assert.ok(source.includes('panelOpenSession(row.id)'))
 })
@@ -391,11 +388,10 @@ await test('the Session panel sections read /panel and open a session on click',
   // One host read feeds both sections; the route carries the session id.
   assert.ok(source.includes('/dsh-workspace-vfs/panel?sessionId='))
   assert.ok(source.includes("cache: \"no-store\""))
-  // The agent tree flattens ancestors/self/descendants and navigates on click.
+  // The section renders conversations only: the agent tree is not mounted.
   assert.ok(source.includes('panelOpenSession'))
-  assert.ok(source.includes("kind: \"ancestor\""))
-  assert.ok(source.includes("kind: \"self\""))
-  assert.ok(source.includes("kind: \"child\""))
+  assert.equal(source.includes('kind: "ancestor"'), false)
+  assert.equal(source.includes("children: '代理'"), false)
   // Rows show the session title, not the raw id.
   assert.ok(source.includes('labelOf(row)'))
   assert.ok(source.includes('agents.title'))

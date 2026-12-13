@@ -647,30 +647,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // The agent relationship, only when there is something to show.
-      const treeRows = [];
-      (agents.ancestors ?? []).slice().reverse().forEach((row) => treeRows.push({ ...row, kind: "ancestor" }));
-      treeRows.push({ id: agents.sessionId, title: agents.title, kind: "self" });
-      (agents.descendants ?? []).forEach((row) => treeRows.push({ ...row, kind: "child", depth: row.depth }));
-      if (treeRows.length > 1) {
-        parts.push(/* @__PURE__ */ jsx("div", { className: css.panelSubhead, children: '代理' }, "tree-head"));
-        for (const row of treeRows) {
-          const depth = row.kind === "child" ? row.depth : 0;
-          const workspace = row.workspace === null || row.workspace === void 0 ? "" : row.workspace;
-          const status = statusOf(row.id);
-          parts.push(/* @__PURE__ */ jsxs("div", {
-            className: css.panelAgent + (row.kind === "self" ? " " + css.panelAgentSelf : ""),
-            style: { paddingLeft: String(depth * 12) + "px" },
-            title: (workspace === "" ? "" : workspace + " · ") + row.id,
-            onClick: row.kind === "self" ? void 0 : () => panelOpenSession(row.id),
-            children: [
-              /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
-              status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
-              /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.kind === "self" ? '本会话' : workspace })
-            ]
-          }, row.id + ":" + row.kind));
-        }
-      }
       return /* @__PURE__ */ jsx("div", { className: css.panelBody, children: parts });
     }
     function WorkspaceActions({ label, open, onOpenChange, onSub, onPerms, onPolicy, onLedger, onRename, onDelete }) {
