@@ -54,16 +54,19 @@ await test('apply fills the sidebar slot without throwing', async () => {
     },
   }
   await registered[0].apply(ctx)
-  assert.equal(slotsRegistered.length, 3)
-  assert.equal(slotsRegistered[0].options.name, 'sidebar.workspaces')
-  assert.equal(typeof slotsRegistered[0].component, 'function')
-  // The other two fill the 0.3 Session panel with our sections.
-  assert.deepEqual(slotsRegistered.slice(1).map(row => row.options.id), ['workspace-vfs', 'workspace-vfs-agents'])
-  assert.deepEqual(slotsRegistered.slice(1).map(row => row.options.name), [
-    'conversation.session.panel.section',
-    'conversation.session.panel.section',
-  ])
-  assert.equal(typeof slotsRegistered[1].component, 'function')
+  assert.equal(slotsRegistered.length, 5)
+  const sidebar = slotsRegistered[0]
+  assert.equal(sidebar.options.name, 'sidebar.workspaces')
+  assert.equal(typeof sidebar.component, 'function')
+  // Two sections fill the 0.3 Session panel.
+  const sections = slotsRegistered.filter(row => row.options.name === 'conversation.session.panel.section')
+  assert.deepEqual(sections.map(row => row.options.id), ['workspace-vfs', 'workspace-vfs-agents'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['工作区', '会话'])
+  assert.equal(typeof sections[1].component, 'function')
+  // Two unoccupied activity detail cells get a workspace line.
+  const details = slotsRegistered.filter(row => row.options.name === 'conversation.session.panel.activity.item.details')
+  assert.deepEqual(details.map(row => row.options.key), ['subagents', 'sidechat'])
+  for (const row of details) assert.equal(typeof row.component, 'function')
 })
 
 await test('the bundle carries the mount and grant controls', async () => {
@@ -369,6 +372,17 @@ await test('the workspace section mirrors the sidebar chip and lists readable wo
   const hookAt = source.indexOf('const statuses = useSessionStatuses()')
   const returnAt = source.indexOf('if (agents === null || agents === void 0) return null;', hookAt - 400)
   assert.ok(hookAt !== -1 && returnAt !== -1 && hookAt < returnAt, 'useSessionStatuses runs before the early return')
+})
+
+await test('activity hovers name the workspace without shadowing shipped cells', async () => {
+  assert.ok(source.includes('ActivityWorkspaceLine'))
+  assert.ok(source.includes('conversation.session.panel.activity.item.details'))
+  // Only the unoccupied cells: subagents and sidechat decorate, background-jobs ships its own.
+  assert.ok(source.includes('for (const activityId of ["subagents", "sidechat"])'))
+  assert.equal(source.includes('key: "background-jobs"'), false)
+  // A subagent item names a child session, so the tree's attribution wins when it matches.
+  assert.ok(source.includes("'工作区：' + matchedName"))
+  assert.ok(source.includes("'本会话工作区：'"))
 })
 
 console.log('')

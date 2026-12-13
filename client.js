@@ -505,6 +505,25 @@ window.__ModuleLoader__.load({
     let panelClientCtx = null;
 
     /**
+     * Hover-card body for the activity sections this plugin decorates: which
+     * workspace the activity belongs to. A subagent item usually names a child
+     * session, so the tree's own workspace attribution is preferred; otherwise
+     * the line describes the session the panel belongs to.
+     */
+    function ActivityWorkspaceLine(props) {
+      const data = usePanelData(props.sessionId);
+      if (data === null || data.workspace === null || data.workspace === void 0) return null;
+      const agents = data.agents === null || data.agents === void 0 ? null : data.agents;
+      const nodes = agents === null ? [] : [...(agents.descendants ?? []), ...(agents.ancestors ?? [])];
+      const match = nodes.find((node) => node !== null && node !== void 0 && node.id === props.itemId);
+      const matchedName = match !== void 0 && typeof match.workspace === "string" && match.workspace !== "" ? match.workspace : undefined;
+      const line = matchedName === void 0
+        ? '本会话工作区：' + data.workspace.title + ' · ' + describeWorkspaceStatus({ kind: data.workspace.kind, access: data.workspace.effectiveAccess, temporary: data.workspace.temporary })
+        : '工作区：' + matchedName;
+      return /* @__PURE__ */ jsx("div", { className: css.panelBody, children: /* @__PURE__ */ jsx("div", { className: css.panelLine, children: line }) });
+    }
+
+    /**
      * DSH's own per-session status table (`uiSession.sessionStatus`), or null
      * until that service exists. The panel is mounted before some services are.
      */
@@ -2304,6 +2323,15 @@ window.__ModuleLoader__.load({
           order: 21,
           label: () => '会话'
         }, AgentsPanelSection));
+        // Decorate the activity items the panel already renders. Their details
+        // cells are unoccupied; `background-jobs` ships its own, so it stays
+        // untouched rather than shadowed.
+        for (const activityId of ["subagents", "sidechat"]) {
+          slots.inject("conversation.session.panel.activity.item.details", () => slots.register({
+            name: "conversation.session.panel.activity.item.details",
+            key: activityId
+          }, ActivityWorkspaceLine));
+        }
       } catch (reason) {
         console.warn("[dsh-workspace-vfs] session panel unavailable:", reason);
       }
