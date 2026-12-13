@@ -226,12 +226,12 @@
     "title": "会话标题",
     "ancestors": [{ "id": "…", "title": "上级标题", "cwd": "…", "workspace": "DSH_workspace" }],
     "descendants": [{ "id": "…", "title": "子会话标题", "cwd": "…", "depth": 1, "workspace": "vfs-demo" }],
-    "sessions": [{ "id": "…", "title": "另一条会话", "cwd": "…", "workspace": "demo2" }]
+    "sessions": [{ "id": "…", "title": "另一条会话", "cwd": "…", "createdAt": 1797150000000, "workspace": "demo2" }]
   }
 }
 ```
 
-`visibility.canRead` 的每一行可能带 `sessions`：`count` 是该工作区锚点内的会话数，`recent` 是最近三条
+`agents.sessions` 是**进程能列出的全部会话**（按创建时间倒序，最多 200 条，含当前会话之外的条目），n面板用它拼出「本工作区会话列表」（客户端按 `workspace` 过滤）与「跨工作区活动会话」（按实时状态过滤）。n它在根会话和子会话里都会返回，不再只对根会话生效。nn`visibility.canRead` 的每一行可能带 `sessions`：`count` 是该工作区锚点内的会话数，`recent` 是最近三条
 （按 `createdAt` 倒序，默认样本 3 条）。归属按 cwd、**最长锚点优先**，所以子工作区的会话不会被父重复计数；
 也只对 `canRead`（本区可读）方向统计，`readableBy`（谁能读我）只有名字——那些工作区的活动不属于本区。
 这一段是 best-effort：会话服务缺席或读失败时退回纯名字，不影响面板其余部分。

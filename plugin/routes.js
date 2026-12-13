@@ -571,10 +571,12 @@ export function apply(ctx) {
                 workspace: await workspaceOf(record),
               })
             }
-            // A root conversation also lists other sessions; the client keeps the
-            // ones with agent activity. Children already show their tree.
+            // Every session this process can list, newest first: the panel's
+            // conversation list filters it by workspace, and the cross-workspace
+            // activity list filters it by live status. Both need it for non-root
+            // sessions too, so it is no longer limited to root conversations.
             let all = null
-            if (ancestors.length === 0 && typeof query.listSessions === 'function') {
+            if (typeof query.listSessions === 'function') {
               try {
                 const records = await query.listSessions(undefined)
                 const rows = (Array.isArray(records) ? records : [])
@@ -589,6 +591,7 @@ export function apply(ctx) {
                   all.push({
                     id: record.header.id,
                     cwd: typeof record.header.cwd === 'string' ? record.header.cwd : '',
+                    createdAt: Number(record.header.createdAt ?? 0),
                     workspace: await workspaceOf(record),
                   })
                 }

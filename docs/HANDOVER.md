@@ -16,7 +16,7 @@
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
 | 安装 | profile `node_modules/dsh-workspace-vfs` → junction → 源码目录 |
 | 接线 | 包内 `cordis.patch.yml`（`dsh.bundle.patch`）+ profile 的 `dsh.profile.bundles` |
-| 测试 | **190 条 / 9 个文件，全绿** |
+| 测试 | **191 条 / 9 个文件，全绿** |
 | 平台 | 仅 Windows 实测；POSIX 未验证 |
 | 数据 | 4 个工作区（见 §5） |
 
@@ -64,7 +64,7 @@ node test/run.mjs                         # 其余八个文件同理
 | 热启用护栏 | `lib/handover.js` 的 `assertFree()`：stock provider 还占着 `fs`/`shell`/`spillStore` 时给出 "Restart DSH" 提示，而不是裸的重复注册 | ✅ |
 | 提交语义 | `commit` 发布后重挂基线；`/diff` 按指纹比较；`/pending` + 未提交角标 | ✅ |
 | 当前工作区角标 | 侧栏当前会话所在行显示 `当前 · 物理/虚拟 · 可写/只读`（含临时），随对话切换 | ✅ |
-| 会话面板两节 | 0.3 右上会话面板：`工作区`（药丸 + 本区可读）、`会话`（祖先/本会话/子会话缩进树 + 按工作区分组的活动列表，红黄绿灯，最多 6 条） | ✅ |
+| 会话面板两节 | 0.3 右上会话面板：`工作区`（药丸 + 本区可读）、`会话`（本工作区会话列表 + 代理缩进树 + 其它工作区的活动会话，红黄绿灯） | ✅ |
 | 面板状态灯全覆盖 | 缩进树每个节点（祖先 / 本会话 / 子会话）与活动列表共用 `panelStatusOf` + `panelDotClass`，当前会话行也有灯 | ✅ |
 | 会话可见性明细 | `本区可读` 的每个工作区带会话数（`vfs-demo（3 个会话）`），hover 列出最近会话标题，点击跳到最近一条会话 | ✅ |
 | 活动 hover 工作区 | `subagents` / `sidechat` 的活动条目 hover 增加一行工作区（子会话按其树节点归属，否则给本会话工作区）；`background-jobs` 自带详情，未遮蔽 | ✅ |
@@ -73,7 +73,7 @@ node test/run.mjs                         # 其余八个文件同理
 
 | 提交 | 内容 |
 | --- | --- |
-| 本轮 | 面板：状态灯上树 + 可见性会话数 + 活动 hover 工作区（190 测试） |
+| 本轮 | 面板：会话节改为本工作区会话列表（代理树降为「代理」子节），190 测试 |
 | `9895e1f` | 面板：每个会话树节点显示状态灯（183 测试） |
 | `557c1c0` | 面板：会话列表带活动灯与工作区药丸，183 测试 |
 | `0af3ef9` | UI 文案：passthrough 显示为「物理」 |
@@ -151,7 +151,7 @@ node test/run.mjs                         # 其余八个文件同理
 1. **旧受管块已不再使用**：仓库里删掉了 `tools/patch-block.mjs` / `tools/profile-patch.mjs` 与所有 `.cmd`。
    本机 profile 里若还残留 `>>> dsh-workspace-vfs (managed block) >>>` 段，退出 DSH 后跑一次
    `node tools/install.mjs` 即可迁走；用户自己的行会被保留。
-2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（190 条）；未完成项与验收方式见 [ROADMAP](ROADMAP.md)，方向与问答原文见 [DECISIONS](DECISIONS.md)。
+2. **工作树**：干净，与 `origin/main` 同步；改动前先跑全量测试（191 条）；未完成项与验收方式见 [ROADMAP](ROADMAP.md)，方向与问答原文见 [DECISIONS](DECISIONS.md)。
 3. **重启纪律**：宿主侧改动一次重启，只有 `client.js` 可以 F5；不要让用户为同一批改动重启两次。
 4. **不要用插件页热启用本 bundle**：它替换 `ctx.fs`/`ctx.shell`/`ctx.spillStore`，热重载时旧 provider 还在，
    `assertFree()` 会拒绝并提示 "Restart DSH"。正确流程始终是：退出 DSH → `node tools/install.mjs`（或改代码）→ 启动。

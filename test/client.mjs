@@ -325,12 +325,44 @@ await test('the dot colour follows running / waiting / done', async () => {
 })
 
 await test('every session tree node, including the current one, carries the status dot', async () => {
-  // The tree node reads the same status table the activity list does.
-  assert.ok(source.includes('panelStatusOf(statuses.get(row.id))'))
+  // One status lookup feeds the session rows and the tree rows alike.
+  assert.ok(source.includes('const statusOf = (id) =>'))
+  const lookups = (source.match(/statusOf\(row\.id\)/g) ?? []).length
+  assert.equal(lookups >= 2, true, 'session rows and tree rows both read the status table')
   // Both renderers share one dot helper, so the colours cannot drift apart.
-  assert.ok(source.includes('panelDotClass(row.status)'))
+  assert.ok(source.includes('panelDotClass(status)') && source.includes('panelDotClass(row.status)'))
   const renderers = (source.match(/panelDotClass\(/g) ?? []).length
-  assert.equal(renderers >= 3, true, 'definition plus the tree and activity call sites')
+  assert.equal(renderers >= 4, true, 'definition plus session, tree and activity call sites')
+})
+
+/**
+ * Lift the workspace-scoped session selector out of the bundle.
+ */
+function liftedSessionsOfWorkspace() {
+  const match = /function sessionsOfWorkspace\(known, sessionId, workspaceTitle\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'sessionsOfWorkspace(known, sessionId, workspaceTitle) is in the bundle')
+  return new Function(match[0] + '\nreturn sessionsOfWorkspace')()
+}
+
+await test('the 会话 section lists this workspace conversations newest first, then 代理', async () => {
+  const select = liftedSessionsOfWorkspace()
+  const known = [
+    { id: 'self', workspace: 'demo2', createdAt: 5 },
+    { id: 'older', workspace: 'demo2', createdAt: 10 },
+    { id: 'newer', workspace: 'demo2', createdAt: 30 },
+    { id: 'other-workspace', workspace: 'vfs-demo', createdAt: 40 },
+  ]
+  assert.deepEqual(select(known, 'self', 'demo2').map(row => row.id), ['newer', 'older'])
+  // Without a workspace there is nothing to scope to, and a broken list must not throw.
+  assert.deepEqual(select(known, 'self', ''), [])
+  assert.deepEqual(select(undefined, 'self', 'demo2'), [])
+  // The agent tree is a labelled sub-part that only appears when a relationship exists.
+  assert.ok(source.includes("children: '代理'"))
+  assert.ok(source.includes('treeRows.length === 1 ? []'))
+  assert.ok(source.includes("'本会话'"))
+  // The session rows are keyed by session and open on click.
+  assert.ok(source.includes('"session:" + row.id'))
+  assert.ok(source.includes('panelOpenSession(row.id)'))
 })
 
 await test('the Session panel sections read /panel and open a session on click', async () => {
