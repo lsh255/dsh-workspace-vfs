@@ -8,7 +8,7 @@
  *   Invalid schema for function 'glob': at '/pattern': {"type":"string",
  *   "required":true,…} is not of type "string"
  *
- * That is what broke DSH on 2026-12-12 (docs/PITFALLS.md §15). These checks
+ * A bare property table reaches the wire unchecked and fails every request. These checks
  * pin the fixed shape: a JSON Schema object root, per-property `required`
  * hoisted into the root array, and a description the model can read.
  */
