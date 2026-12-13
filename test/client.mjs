@@ -349,11 +349,15 @@ await test('the 会话 list keeps seven rows, live agents first, grouped by work
   const live = new Set(['live-1', 'live-2'])
   const statusOf = (id) => live.has(id) ? { key: 'running', label: '运行中' } : null
   const known = [
-    { id: 'idle-new', workspace: 'demo2', createdAt: 90 },
-    { id: 'live-1', workspace: 'vfs-demo', createdAt: 10 },
-    { id: 'idle-old', workspace: 'demo2', createdAt: 1 },
-    { id: 'live-2', workspace: 'demo2', createdAt: 5 },
-    ...Array.from({ length: 8 }, (_, i) => ({ id: 'bulk-' + i, workspace: 'demo2', createdAt: 100 + i })),
+    { id: 'idle-new', title: '空闲新', workspace: 'demo2', createdAt: 90 },
+    { id: 'live-1', title: '运行中的子会话', workspace: 'vfs-demo', createdAt: 10 },
+    { id: 'idle-old', title: '空闲旧', workspace: 'demo2', createdAt: 1 },
+    { id: 'live-2', title: '运行中的本区会话', workspace: 'demo2', createdAt: 5 },
+    // No title yet, and a title that is just the host's short-id fallback:
+    // both are empty conversations and must not become rows.
+    { id: 'untitled-abc', workspace: 'demo2', createdAt: 999 },
+    { id: 'abcdef123456', title: 'abcdef123456', workspace: 'demo2', createdAt: 998 },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: 'bulk-' + i, title: '批量 ' + i, workspace: 'demo2', createdAt: 100 + i })),
   ]
   const self = { id: 'self', title: '当前会话', workspace: 'demo2' }
   const groups = group(known, self, statusOf, 7)
@@ -365,6 +369,9 @@ await test('the 会话 list keeps seven rows, live agents first, grouped by work
   assert.deepEqual(groups.map((entry) => entry.name), ['demo2', 'vfs-demo'])
   assert.deepEqual(groups[0].rows.map((row) => row.id), ['self', 'live-2', 'bulk-7', 'bulk-6', 'bulk-5', 'bulk-4'])
   assert.deepEqual(groups[1].rows.map((row) => row.id), ['live-1'])
+  // Untitled conversations are filtered out instead of rendering a session id.
+  assert.equal(rows.every((row) => row.id !== 'untitled-abc' && row.id !== 'abcdef123456'), true)
+
   // The lamp is driven by live state only: an idle row has no active flag.
   assert.equal(rows.find((row) => row.id === 'idle-new') ?? null, null)
   assert.equal(rows.filter((row) => row.active).length, 2)

@@ -580,6 +580,10 @@ window.__ModuleLoader__.load({
       rows.push({ ...self, self: true, active: statusOf(self.id) !== null });
       for (const row of Array.isArray(known) ? known : []) {
         if (row === null || row === void 0 || typeof row.id !== "string" || seen.has(row.id)) continue;
+        // The host falls back to the short session id when a session has no
+        // title yet; those are empty conversations, not rows worth listing.
+        const title = typeof row.title === "string" ? row.title : "";
+        if (title === "" || title === row.id.slice(0, 12)) continue;
         seen.add(row.id);
         rows.push({ ...row, active: statusOf(row.id) !== null });
       }
