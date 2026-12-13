@@ -15,10 +15,10 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 
-/** The package name every row in the managed block references. */
+/** The package name every row in the bundle patch references. */
 export const PACKAGE = 'dsh-workspace-vfs'
 
-/** Subpath specifiers the managed block loads, as `import()` arguments. */
+/** Subpath specifiers the bundle patch loads, as `import()` arguments. */
 export const ENTRY_SPECIFIERS = [
   PACKAGE,
   PACKAGE + '/fs',
@@ -94,7 +94,7 @@ export function inspect(profileDir) {
 
 /**
  * Run the whole check: structure, then one child process that imports every
- * specifier the managed block loads.
+ * specifier the bundle patch loads.
  * @param {string} profileDir absolute profile directory.
  * @param {{timeoutMs?: number}} [options] bounds.
  * @returns {{ok: boolean, dir: string, realDir?: string, version?: string, problems: string[], detail: string}} result.

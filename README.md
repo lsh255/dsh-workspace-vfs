@@ -59,27 +59,28 @@ DSH 默认把工作区当成一个目录：会话 cwd 在哪儿，文件就读�
 
 **要求**：DSH 0.3.0-rc.1（桌面版），Windows；Node 24.22.3+。
 
+这个包是一个 **DSH bundle**，接线随包走（`cordis.patch.yml`），所以安装只做两件事：把本仓库声明成 profile 的
+`link:` 依赖，并在 profile 的 `dsh.profile.bundles` 里选中它。
+
 1. **完全退出 DSH**（托盘 → 退出，确认没有残留进程）。
-2. 在仓库目录执行安装脚本（它会备份、装依赖、**先验证每个入口能 import**、再写接线；失败自动回滚）：
-
-   ```bat
-   INSTALL.cmd
-   ```
-
-   或者：
+2. 在仓库目录执行：
 
    ```sh
    node tools/install.mjs
    ```
 
-3. 启动 DSH。侧栏的工作区列表会变成这棵树。
+   脚本会备份 profile、声明依赖、**验证每个入口都能 import**、迁移旧版本留下的接线块，最后把包名追加进
+   `dsh.profile.bundles`；任一步失败自动回滚。已经装过、链接还在时它是纯离线的（跳过 pnpm），0.1 秒完成。
+3. 启动 DSH。侧栏的工作区列表会变成这棵树，插件页里也能看到 `dsh-workspace-vfs`。
 
-卸载/停用（同样要求 DSH 已退出）：
+**停用 / 卸载**：在插件页把 `dsh-workspace-vfs` 关掉（或移除），宿主 provider 会在下次启动时回来。
+只想检查状态、不改任何东西：
 
 ```sh
-node tools/profile-patch.mjs disable    # 移除接线，宿主恢复原样
-node tools/profile-patch.mjs status     # 查看当前是否接通
+node tools/install.mjs --check     # linked / selected / legacy + 每个入口的 import 结果
 ```
+
+> 仓库里不再提供 `.cmd` 启动器；安装、检查、修复都用上面这一条 node 命令。
 
 ---
 
@@ -116,10 +117,10 @@ Agent 侧另有 10 个工具：`workspace_access`、`workspace_policy`、`worksp
 
 ## 测试
 
-181 条断言，9 个文件，无框架：
+174 条断言，9 个文件，无框架：
 
 ```sh
-node test/run.mjs       # 纯策略：路径、授权、overlay、配额、访问链、托管块
+node test/run.mjs       # 纯策略：路径、授权、overlay（含 commit 基线）、配额、访问链
 node test/shell.mjs     # 虚拟 shell 的命令语言
 node test/runner.mjs    # 受控 runner：白名单、超时、env、沙箱、并发、审计
 node test/smoke.mjs     # 真服务：ctx.fs / ctx.shell / 策略 / 提交 / 未提交计数

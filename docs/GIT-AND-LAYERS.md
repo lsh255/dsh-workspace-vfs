@@ -30,13 +30,13 @@
 
 | 项 | 事实 |
 | --- | --- |
-| 版本 | `package.json` 的 `version` 当前 `0.2.0`；只在行为兼容性变化时动 |
-| 安装 | profile 里是 `link:` 依赖 + junction，改代码即改安装 |
-| 生效 | 宿主侧模块（`index.js` / `lib` / `plugin` / `tools`）→ **重启 DSH**；`client.js` → **F5** |
-| 兼容声明 | `engines.dsh: ">=0.2.0 <0.4.0"`、`engines.node: ">=20"`（注意：`semver` 对 prerelease 不匹配，实际没有强制，见 AGENT-GUIDE） |
+| 版本 | `package.json` 的 `version` 当前 `0.3.0`；只在行为兼容性变化时动 |
+| 安装 | profile 里是 `link:` 依赖 + junction，并在 `dsh.profile.bundles` 里选中 |
+| 生效 | 宿主侧模块（`index.js` / `lib` / `plugin` / `cordis.patch.yml`）→ **重启 DSH**；`client.js` → **F5** |
+| 兼容声明 | `engines.dsh: ">=0.2.0 <0.4.0"`、`engines.node: ">=20"`；DSH 的兼容检查对 prerelease 生效，所以 0.3.0-rc.1 落在区间内 |
 
-**提交前检查**：`node test/*.mjs` 九个文件全绿；如果动了托管块生成器，再跑
-`node tools/profile-patch.mjs status` 与 `node tools/install.mjs --check`。
+**提交前检查**：`node test/*.mjs` 九个文件全绿；如果动了 `cordis.patch.yml` 的行或 `dsh` 清单，
+再跑 `node tools/install.mjs --check`。
 
 ---
 
@@ -81,24 +81,28 @@ test/*   ──► 可以 import 全部；纯策略测试只碰 lib/*
 DSH 桌面进程
 └─ cordis Loader
    └─ profile: desktop
-      ├─ package.json           声明 link 依赖（pnpm 不会清）
-      ├─ bundles…               宿主自带组合（base → web → …）
-      └─ cordis.patch.yml       用户补丁层，最后应用
-         └─ 托管块（本插件的行，每行 !!js 闸门）
-            ├─ disable 宿主 provider 行（fs-sandbox / spill-local / bash-sandbox / pwsh-sandbox / tool-pwsh / tool-fs-search / optional-tool-session-query）
-            └─ insert  本插件行
-               ├─ workspace-vfs          服务本体
-               ├─ workspace-vfs-fs       ctx.fs
-               ├─ workspace-vfs-shell    ctx.shell
-               ├─ workspace-vfs-spill    ctx.spillStore
-               ├─ workspace-vfs-search   glob/grep
-               ├─ workspace-vfs-access   workspace_*
-               ├─ workspace-vfs-routes   /dsh-workspace-vfs/*
-               └─ workspace-vfs-session  会话工具（必须挂在 optional-session-search 组内）
+      ├─ package.json           dependencies（link 依赖）+ dsh.profile.bundles（选中哪些 bundle 层）
+      ├─ bundles…               宿主自带组合（base → web → …），按 bundles 顺序应用
+      ├─ 本包的 bundle 层        cordis.patch.yml（包内，dsh.bundle.patch）
+      │   ├─ disable 宿主 provider 行（fs-sandbox / spill-local / bash-sandbox / pwsh-sandbox / tool-pwsh / tool-fs-search / optional-tool-session-query）
+      │   ├─ enable  tool-bash（Windows 上基座默认关闭）
+      │   └─ insert  本插件行
+      │      ├─ workspace-vfs          服务本体
+      │      ├─ workspace-vfs-fs       ctx.fs
+      │      ├─ workspace-vfs-shell    ctx.shell
+      │      ├─ workspace-vfs-spill    ctx.spillStore
+      │      ├─ workspace-vfs-search   glob/grep
+      │      ├─ workspace-vfs-access   workspace_*
+      │      ├─ workspace-vfs-routes   /dsh-workspace-vfs/*
+      │      └─ workspace-vfs-session  会话工具（必须挂在 optional-session-search 组内）
+      └─ cordis.patch.yml       用户补丁层
 ```
 
 三件事只能在这一层做：**停用宿主 provider**、**插入插件行**、**给行加配置**（runner 白名单、配额等）。
 服务层（`ctx.fs`/`ctx.shell`/`ctx.spillStore`）由插件提供；世界层（World/HostWorld/Overlay）只在服务内部可见。
+
+顺序很重要：本包必须排在它要停用的行所属 bundle 之后（`dsh-base` / `dsh-web-app` / `dsh-experimental-session-search`）。
+安装器把包名**追加**到 `dsh.profile.bundles` 末尾，正好满足；插件页的启用/禁用就是改这个列表。
 
 ---
 
@@ -165,7 +169,7 @@ grants：与上面这条链正交——它决定"能不能读另一个工作区"
 | `plugin/*`、`index.js` | 重启 DSH | 服务替换、工具行为、路由 |
 | `client.js` | F5 | 侧栏与面板（bundle，无构建链） |
 | `tools/*` | 下次离线执行 | 安装/接线，不改变运行中的行为 |
-| `cordis.patch.yml`（托管块） | **必须离线改 + 重启** | 换 provider；改动即"换心脏" |
-| `package.json` | 重启 + 可能需要重装 | 导出映射、manifest、engines |
+| `cordis.patch.yml`（包内 bundle 补丁） | **重启** | 换 provider；改动即"换心脏" |
+| `package.json`（依赖 / `dsh.profile.bundles`） | 重启（必要时重跑安装器） | 安装、选中哪一层、客户端清单 |
 
 一句话：**宿主侧改动 = 一次重启；只有 `client.js` 可以 F5。** 一次提交尽量只要求一次重启。

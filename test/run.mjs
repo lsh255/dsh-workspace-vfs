@@ -12,7 +12,6 @@ import { mountEnvKeys, normalizeMountEnv, parseMountEnvText } from '../lib/mount
 import { Store, normalizeTable } from '../lib/store.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
-import { applyBlock, BEGIN, buildBlock, currentBlock, detachBlock, END, foreignEntries, sameBlock, withoutForeign } from '../tools/patch-block.mjs'
 import { World, VfsError } from '../lib/vfs.js'
 
 let passed = 0
@@ -303,83 +302,6 @@ await test('an unknown level ranks as write and a step cannot skip', async () =>
   assert.equal(rankOf('read'), 0)
   assert.equal(rankOf('write'), 1)
   assert.equal(rankOf('garbage'), 1)
-})
-
-console.log('managed block comparison')
-
-await test('a re-serialized block still counts as current', async () => {
-  const fresh = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
-  // dsh-windows-mcp rewrites the whole document through a YAML emitter, which
-  // pads flow collections; that must not look like a stale block.
-  const reformatted = fresh.replace('[git, node', '[ git, node').replace('jq]', 'jq ]')
-  assert.notEqual(reformatted, fresh)
-  assert.equal(sameBlock(reformatted, fresh), true)
-})
-
-await test('a block with a different probe path is stale', async () => {
-  const a = buildBlock('C:\\a')
-  const b = buildBlock('C:\\b')
-  assert.equal(sameBlock(a, b), false)
-})
-
-await test('a missing block is never current', async () => {
-  assert.equal(sameBlock(undefined, buildBlock('C:\\a')), false)
-  assert.equal(sameBlock(buildBlock('C:\\a'), undefined), false)
-})
-
-await test('a row a settings save appended inside the block is carried above it', async () => {
-  const dir = 'C:\\Users\\x\\.dsh\\profiles\\desktop'
-  const block = buildBlock(dir)
-  const guest = '- id: ui-sidebar-documentpreview\n  name: "@deepseek-ai/dsh-client-ui-sidebar-documentpreview"\n  config:\n    newFilePreview: true'
-  // DSH's settings writer appends a new row at the end of the array, which is
-  // exactly where END sits: the row lands inside the managed block.
-  const inside = block.replace(END, guest + '\n\n' + END)
-  assert.deepEqual(foreignEntries(inside), [guest], 'the guest row must be recognised')
-  assert.equal(sameBlock(withoutForeign(inside), block), true, 'a guest row must not read as staleness')
-  const doc = '- id: agent-default-model\n  config:\n    provider: deepseek\n\n' + inside + '\n'
-  const next = applyBlock(doc, block)
-  assert.match(next, /- id: agent-default-model/, 'the rest of the document survives')
-  assert.equal(next.indexOf('ui-sidebar-documentpreview') < next.indexOf(BEGIN), true, 'the guest row must move above the block')
-  assert.equal(foreignEntries(currentBlock(next)).length, 0, 'no guest row is left inside')
-  assert.equal(sameBlock(currentBlock(next), block), true)
-})
-
-await test('disabling the block keeps a guest row that lived inside it', async () => {
-  const block = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
-  const guest = '- id: ui-sidebar-documentpreview\n  config:\n    newFilePreview: true'
-  const inside = block.replace(END, guest + '\n' + END)
-  const { body, foreign } = detachBlock(inside + '\n')
-  assert.deepEqual(foreign, [guest])
-  assert.equal(body.includes(BEGIN), false)
-  const out = body.replace(/\s*$/, '\n') + foreign.join('\n') + '\n'
-  assert.match(out, /ui-sidebar-documentpreview/)
-})
-
-await test('a folded !!js probe still counts as current', async () => {
-  const fresh = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
-  // A YAML emitter folds the long tool-bash probe at its own width.
-  const lines = fresh.split('\n')
-  const at = lines.findIndex(line => line.includes('process.platform === "win32"'))
-  const [head, tail] = lines[at].split(' && ')
-  lines.splice(at, 1, head + ' &&', '    ' + tail)
-  const folded = lines.join('\n')
-  assert.notEqual(folded, fresh)
-  assert.equal(sameBlock(folded, fresh), true)
-})
-
-await test('the block takes over the shell providers and keeps run_code on subprocess', async () => {
-  const block = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
-  // The two stock ctx.shell providers step aside while the workspace shell exists.
-  assert.match(block, /- id: bash-sandbox\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/
-)
-  assert.match(block, /- id: pwsh-sandbox\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
-  // PowerShell syntax cannot run on the POSIX command language, so that tool goes.
-  assert.match(block, /- id: tool-pwsh\n  disabled: !!js 'process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
-  // bash stays available on Windows once the workspace shell is installed.
-  assert.match(block, /- id: tool-bash\n  disabled: !!js 'process\.platform === "win32" && !process\.getBuiltinModule\("node:fs"\)\.existsSync\(/)
-  // The provider itself is inserted, and subprocess is deliberately not touched.
-  assert.match(block, /- id: workspace-vfs-shell\n      name: dsh-workspace-vfs\/shell/)
-  assert.doesNotMatch(block, /- id: subprocess\n/)
 })
 
 console.log('registry reconcile')

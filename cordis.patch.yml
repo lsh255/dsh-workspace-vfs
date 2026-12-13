@@ -1,27 +1,76 @@
-# This file is DOCUMENTATION, not wiring.
+# dsh-workspace-vfs — bundle patch layer
 #
-# dsh-workspace-vfs deliberately does not declare `dsh.bundle`. There is exactly
-# one supported way to install it, and it is not a bundle patch:
+# This file is the package's `dsh.bundle.patch`: DSH applies it when the bundle
+# is selected in the profile's `dsh.profile.bundles`. It does two things:
 #
-#   tools/install.mjs  (run with DSH fully quit)
+#   1. switch off the stock providers this package replaces
+#      (`ctx.fs`, `ctx.shell`, `ctx.spillStore`, the ripgrep-backed search tools
+#      and the session-query tools);
+#   2. mount this package's own rows, including the session-tool row that must
+#      live INSIDE the `optional-session-search` group (the group isolates the
+#      `sessionQuery` service, so a sibling row would never resolve one).
 #
-# which declares the package as a profile dependency and writes a managed block
-# into ~/.dsh/profiles/desktop/cordis.patch.yml. Every row in that block is
-# gated on the package still being installed, because a pnpm run deletes
-# node_modules packages the manifest does not declare; an ungated disable here
-# would leave DSH without ctx.fs and unable to open a conversation.
+# Disabling a row here is safe to undo: deselect the bundle in the Plugins page
+# (or remove the dependency) and the stock rows come back on the next start.
 #
-# A second, ungated copy of these rows would also double-register the fs
-# provider, so this file must never be loaded. That is why dsh.bundle is gone.
+# Do not add user-specific configuration here. Override a row from the profile's
+# own patch layer instead, e.g.:
 #
-# The rows the managed block contains, for reference:
+#   - id: workspace-vfs
+#     config:
+#       runner:
+#         binaries: [git, node]
 #
-#   disable  fs-sandbox                     gate: node_modules/dsh-workspace-vfs/package.json
-#   disable  spill-local                    gate: node_modules/dsh-workspace-vfs/package.json
-#   disable  tool-fs-search                 gate: .../plugin/tools-search.js
-#   disable  optional-tool-session-query    gate: .../plugin/tools-session.js
-#   insert   workspace-vfs-session          into group optional-session-search
-#   insert   workspace-vfs, -fs, -spill, -search, -routes
-#
-# The shell, subprocess, pwsh and tool-executor rows stay stock: the PTC tool
-# runtime spawns run_code's worker through them.
+- id: fs-sandbox
+  disabled: true
+
+- id: spill-local
+  disabled: true
+
+- id: tool-fs-search
+  disabled: true
+
+- id: bash-sandbox
+  disabled: true
+
+- id: pwsh-sandbox
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+# The base composition disables tool-bash on Windows for lack of a bash binary.
+# The workspace shell brings its own command language, so the tool is enabled
+# wherever this bundle runs.
+- id: tool-bash
+  disabled: false
+
+- id: optional-tool-session-query
+  disabled: true
+
+- id: optional-session-search
+  insert:
+    - id: workspace-vfs-session
+      name: dsh-workspace-vfs/tools-session
+
+- insert:
+    - id: workspace-vfs
+      name: dsh-workspace-vfs
+      config:
+        runner:
+          binaries: [git, node, npm, npx, python, python3, pip, rg, jq]
+          timeoutMs: 120000
+          maxBytes: 209715200
+          maxFiles: 20000
+    - id: workspace-vfs-fs
+      name: dsh-workspace-vfs/fs
+    - id: workspace-vfs-shell
+      name: dsh-workspace-vfs/shell
+    - id: workspace-vfs-spill
+      name: dsh-workspace-vfs/spill
+    - id: workspace-vfs-search
+      name: dsh-workspace-vfs/tools-search
+    - id: workspace-vfs-access
+      name: dsh-workspace-vfs/tools-access
+    - id: workspace-vfs-routes
+      name: dsh-workspace-vfs/routes

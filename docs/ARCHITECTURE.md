@@ -28,18 +28,27 @@ DSH 的"工作区"本来只是一个目录：会话的 cwd 在哪儿，文件工
 ```
 DSH 桌面进程
 └─ profile  desktop/
-   ├─ package.json            dsh-workspace-vfs: "link:<源码目录>"   ← pnpm 不会清掉它
+   ├─ package.json            dependencies: dsh-workspace-vfs: "link:<源码目录>"
+   │                          dsh.profile.bundles: [ … , "dsh-workspace-vfs" ]   ← 选中即接线
    ├─ node_modules/dsh-workspace-vfs → junction → 源码目录
-   └─ cordis.patch.yml        托管块（每行带 !!js 闸门）
+   └─ cordis.patch.yml        用户自己的补丁层（本插件不写这里）
+        ↑ 之前应用
+   cordis.patch.yml（包内）    本包的 dsh.bundle.patch：
         disable  fs-sandbox / spill-local / bash-sandbox / pwsh-sandbox
         disable  tool-fs-search / tool-pwsh / optional-tool-session-query
+        enable   tool-bash
         insert   workspace-vfs{,-fs,-shell,-spill,-search,-access,-routes}
         insert   workspace-vfs-session（挂进 optional-session-search 组）
 ```
 
-**为什么不是一个 bundle**：bundle 的 patch 每次启动都会无条件应用一次，而"停掉宿主 provider + 换上自己的"
-必须是**条件式**的——包不在时（比如 pnpm 清理过）闸门让宿主原样工作。这也是这个仓库里没有
-`dsh.bundle` 字段的原因：接线只有托管块一条路，避免插件页被点一下造成双份注册。
+**为什么是 bundle**：DSH 的插件页管理的单位就是 bundle——profile 里声明依赖、`dsh.profile.bundles` 里选中，
+包的 `cordis.patch.yml` 在每次启动时应用。这带来两个直接好处：
+
+1. 插件页能看到它，并且能**启用/禁用/移除**（取消选中 => 补丁层消失 => 宿主 provider 自动回来）；
+2. 接线随包走，仓库里不再有"往 profile 里写一段受管块"的私有安装协议。
+
+代价是补丁**无条件**应用，所以"包在不在"由 bundles 选中状态保证，而不是 `!!js` 闸门。
+安装器（`tools/install.mjs`）只做两件事：声明 `link:` 依赖、把包名追加进 bundles。
 
 服务替换一览：
 
@@ -85,9 +94,9 @@ README 和审计里都明说（记 `unconfined: true`）。
 | `plugin/tools-session.js` | 5 个会话工具，按读矩阵授权 | `apply()` |
 | `plugin/routes.js` | 客户端用的 HTTP 路由 + 对账/收养 | `apply()` |
 | `client.js` | 侧栏树 + 四个对话框 + 未提交角标（**发布用 bundle，直接改这里**） | `dsh.client` bundle |
-| `tools/install.mjs` | 离线安装事务（备份 → pnpm → import 验证 → 写块） | — |
-| `tools/profile-patch.mjs` | 离线开关（status / verify / enable / disable） | — |
-| `tools/patch-block.mjs` | 托管块的唯一生成器 + 语义比较 + 外来行保留 | `buildBlock` `sameBlock` `applyBlock` |
+| `tools/install.mjs` | 离线安装：备份 → 声明 link → import 验证 → 迁移旧块 → 选中 bundle | — |
+| `tools/verify.mjs` | 从 profile 真实 import 全部入口 | `verifyInstalled` |
+| `cordis.patch.yml` | **本包的 bundle 补丁层**：停用宿主 provider、插入自己的行 | `dsh.bundle.patch` |
 
 依赖方向是单向的：`lib/*` 是纯函数/纯策略（不依赖 cordis），`plugin/*` 与 `index.js` 才接触 `ctx`，
 `client.js` 完全独立（浏览器 bundle）。这条规则让纯策略可以直接单测。
@@ -236,7 +245,7 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 
 ## 9. 质量面
 
-- **181 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
+- **174 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
 - 关键行为都有真机验证记录（沙箱 EPERM、只读 preset 拦截文件写、溢写落盘、策略拒绝、挂载凭据注入等）；
 - 工具 schema 单独测形状：`parameters` 必须是 JSON Schema object root。
 

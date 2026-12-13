@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-vfs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Nested workspaces with a virtual filesystem: explicit read grants, overlay writes, controlled runner, workspace-scoped session history",
   "license": "MIT",
   "author": "lsh255",
@@ -32,7 +32,6 @@
     "tools",
     "docs",
     "cordis.patch.yml",
-    "INSTALL.cmd",
     "README.md",
     "LICENSE"
   ],
@@ -41,7 +40,9 @@
     "node": ">=20"
   },
   "dsh": {
-    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "inject": [
@@ -52,5 +53,14 @@
   },
   "scripts": {
     "test": "node test/run.mjs"
-  }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "sandbox",
+    "virtual-filesystem",
+    "overlay"
+  ]
 }

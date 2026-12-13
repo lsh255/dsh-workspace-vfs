@@ -1,45 +1,58 @@
 /**
- * Offline installer for dsh-workspace-vfs.
+ * Local installer for dsh-workspace-vfs.
  *
- * Run this with DSH FULLY QUIT. It does the whole transaction in one go:
+ * The package is a DSH bundle: its wiring travels in `cordis.patch.yml`
+ * (`dsh.bundle.patch`), not in the profile's own patch layer. Installing it
+ * therefore means two things, and nothing else:
  *
- *   1. refuse to run while DSH is up (the profile patch is hot-reloaded, and a
- *      hot reload of core fibers can permanently kill sessionController -
- *      deepseek-harness discussion #11492);
- *   2. back up package.json, pnpm-lock.yaml and cordis.patch.yml;
- *   3. make the package a DECLARED dependency of the profile (`pnpm add
- *      link:<this dir>`), because pnpm deletes node_modules packages that the
- *      manifest does not list - that is what removed this package and left the
- *      profile with no `ctx.fs` at all;
- *   4. import every entry point the patch is about to load, from the profile,
- *      and refuse to continue if one fails;
- *   5. only then write the managed block, with each row gated on the
- *      replacement still being installed.
+ *   1. declare it as a profile dependency (`link:` to this checkout);
+ *   2. select the bundle in the profile's `dsh.profile.bundles`.
  *
- * Usage (DSH closed):
- *   node tools/install.mjs             install + wire
- *   node tools/install.mjs --check     verify only, change nothing
- *   node tools/install.mjs --force     skip the "DSH is running" guard
- *   node tools/install.mjs <profile>   an explicit profile directory
+ * Both steps are offline: a `link:` dependency needs no registry, so this
+ * script never runs pnpm when the link is already in place. It also removes a
+ * legacy managed block from an older installation, keeping any rows a user's
+ * settings had written inside it.
+ *
+ * Usage (run with DSH fully quit — the profile is read at startup):
+ *   node tools/install.mjs              install or repair
+ *   node tools/install.mjs --check      verify only, change nothing
+ *   node tools/install.mjs --force      skip the "DSH is running" guard
+ *   node tools/install.mjs <profile>    an explicit profile directory
  *
  * @module dsh-workspace-vfs/tools/install
  */
 
 import { copyFile, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyBlock, PACKAGE, buildBlock, currentBlock, sameBlock, withoutForeign } from './patch-block.mjs'
 import { verifyInstalled } from './verify.mjs'
 
+const PACKAGE = 'dsh-workspace-vfs'
+/** Markers of the pre-bundle managed block this installer migrates away. */
+const LEGACY_BEGIN = '# >>> dsh-workspace-vfs (managed block) >>>'
+const LEGACY_END = '# <<< dsh-workspace-vfs <<<'
+/** Row ids the legacy block declared; anything else inside it is a user row. */
+const LEGACY_OWN_IDS = [
+  'fs-sandbox',
+  'spill-local',
+  'tool-fs-search',
+  'bash-sandbox',
+  'pwsh-sandbox',
+  'tool-pwsh',
+  'tool-bash',
+  'optional-tool-session-query',
+  'optional-session-search',
+]
+const DSH_IMAGES = ['DeepSeek Harness.exe', 'dsh-desktop.exe']
+
 // Resolved through symlinks: run from the installed junction and this still
-// names the real source directory instead of creating a link to itself.
+// names the real source directory instead of linking to itself.
 const BUILD_DIR = (() => {
   const here = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
   try { return realpathSync(here) } catch { return here }
 })()
-const DSH_IMAGES = ['DeepSeek Harness.exe', 'dsh-desktop.exe']
 
 const argv = process.argv.slice(2)
 const flags = new Set(argv.filter(arg => arg.startsWith('--')))
@@ -66,8 +79,7 @@ function dshRunning() {
   const found = []
   for (const image of DSH_IMAGES) {
     const run = spawnSync('tasklist', ['/FI', 'IMAGENAME eq ' + image, '/NH'], { encoding: 'utf8' })
-    const text = String(run.stdout ?? '')
-    if (text.includes(image)) found.push(image)
+    if (String(run.stdout ?? '').includes(image)) found.push(image)
   }
   return { running: found.length > 0, found }
 }
@@ -88,14 +100,29 @@ function pnpmInvocation() {
 }
 
 /**
+ * Back up one profile file, registering its restore.
+ * @param {string} dir profile directory.
+ * @param {string} name file name.
+ * @param {Array<() => Promise<void>>} undo rollback stack.
+ * @returns {Promise<boolean>} whether the file existed.
+ */
+async function backup(dir, name, undo) {
+  const path = join(dir, name)
+  if (!existsSync(path)) return false
+  const text = await readFile(path, 'utf8')
+  await copyFile(path, path + '.bak-' + String(Date.now()))
+  undo.push(async () => { await writeFile(path, text, 'utf8') })
+  return true
+}
+
+/**
  * Whether a node_modules entry already points at this checkout.
  * @param {string} target installed entry path.
  * @returns {boolean} true when it resolves to BUILD_DIR.
  */
 function linkedToBuild(target) {
   try {
-    const real = realpathSync(target).replaceAll('\\', '/').toLowerCase()
-    return real === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
+    return realpathSync(target).replaceAll('\\', '/').toLowerCase() === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
   } catch {
     return false
   }
@@ -116,31 +143,29 @@ function linkTargetOf(spec, dir) {
 }
 
 /**
- * Whether a manifest value is a `link:` spec naming this checkout. Compares
- * resolved paths, so `link:D:\x` and `link:D:/x` both match.
+ * Whether a manifest value is a `link:` spec naming this checkout.
  * @param {unknown} spec manifest value.
  * @param {string} dir profile directory.
  * @returns {boolean} true when it links to BUILD_DIR.
  */
 function declaredHere(spec, dir) {
   const target = linkTargetOf(spec, dir)
-  if (target === undefined) return false
-  return target.replaceAll('\\', '/').toLowerCase() === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
+  return target !== undefined && target.replaceAll('\\', '/').toLowerCase() === BUILD_DIR.replaceAll('\\', '/').toLowerCase()
 }
 
 /**
- * Make the package a declared dependency and link it into node_modules.
+ * Declare the package in the profile and link it into node_modules.
  *
- * A `link:` dependency needs no registry, and pnpm's supply-chain verification
- * still asks the registry for every other dependency. So when the profile
- * already declares this exact link and the junction resolves here, skip pnpm
- * entirely: re-running the installer stays fully offline.
+ * A `link:` dependency needs no registry, so the link is declared and repaired
+ * here. pnpm runs only for a profile that never declared the package (pnpm also
+ * resolves the profile's other dependencies, and its supply-chain verification
+ * asks the registry about them).
  *
  * @param {string} dir profile directory.
- * @param {Array<() => Promise<void>>} undo rollback stack, appended to.
- * @returns {Promise<'already' | 'pnpm' | 'manual'>} which path was used.
+ * @param {Array<() => Promise<void>>} undo rollback stack.
+ * @returns {Promise<'already' | 'link' | 'pnpm'>} what was done.
  */
-async function ensureInstalled(dir, undo) {
+async function ensureDeclared(dir, undo) {
   const spec = 'link:' + BUILD_DIR.replaceAll('\\', '/')
   const target = join(dir, 'node_modules', PACKAGE)
   const manifestPath = join(dir, 'package.json')
@@ -148,71 +173,137 @@ async function ensureInstalled(dir, undo) {
   manifest.dependencies = manifest.dependencies ?? {}
   if (declaredHere(manifest.dependencies[PACKAGE], dir)) {
     if (linkedToBuild(target)) {
-      say('  link      : already linked to this checkout, pnpm skipped (no registry needed)')
+      say('  link      : already declared and linked (pnpm skipped)')
       return 'already'
     }
-    // Declared but the entry is missing or points elsewhere: a `link:` needs no
-    // registry, so repair it here instead of asking pnpm (which verifies the
-    // whole lockfile against the registry).
     await rm(target, { recursive: true, force: true })
     await symlink(BUILD_DIR, target, 'junction')
     undo.push(async () => { await rm(target, { recursive: true, force: true }) })
-    say('  link      : repaired node_modules entry without pnpm (link: needs no registry)')
-    say('  note      : run pnpm install when the registry is reachable to refresh the lockfile')
-    return 'manual'
+    say('  link      : repaired the node_modules entry (no registry needed)')
+    return 'link'
   }
   const pnpm = pnpmInvocation()
   if (pnpm !== undefined) {
     say('  pnpm      : ' + spec)
     const run = spawnSync(pnpm.command, [...pnpm.prefix, 'add', '--prefer-offline', spec], {
-      cwd: dir,
-      stdio: 'inherit',
-      timeout: 180000,
+      cwd: dir, stdio: 'inherit', timeout: 180000,
     })
     if (run.status === 0) return 'pnpm'
     if (run.error !== undefined && run.error.code === 'ETIMEDOUT') {
-      fail('  pnpm      : gave up after 180s (registry unreachable?), falling back to a manual link')
+      fail('  pnpm      : gave up after 180s (registry unreachable?), declaring the link directly')
     } else {
-      fail('  pnpm add failed with ' + String(run.status) + '; falling back to a manual link')
+      fail('  pnpm add failed with ' + String(run.status) + '; declaring the link directly')
     }
   } else {
-    say('  pnpm      : not found, using a manual link')
+    say('  pnpm      : not found, declaring the link directly')
   }
-  // Manual path: declare the dependency, then create (or repair) the junction.
-  // The manifest is restored by step 1's backup entry if a later step fails.
-  if (!declaredHere(manifest.dependencies[PACKAGE], dir)) {
-    manifest.dependencies[PACKAGE] = spec
-    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
-  }
+  manifest.dependencies[PACKAGE] = spec
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
   if (!linkedToBuild(target)) {
     await rm(target, { recursive: true, force: true })
     await symlink(BUILD_DIR, target, 'junction')
     undo.push(async () => { await rm(target, { recursive: true, force: true }) })
   }
-  say('  note      : pnpm-lock.yaml was not updated; run pnpm install when the registry is reachable')
-  return 'manual'
+  say('  note      : run pnpm install when the registry is reachable to refresh the lockfile')
+  return 'link'
 }
 
 /**
- * Back up one profile file, registering its restore.
- * @param {string} dir profile directory.
- * @param {string} name file name.
- * @param {Array<() => Promise<void>>} undo rollback stack.
- * @returns {Promise<boolean>} whether the file existed.
+ * Whether one patch entry belongs to the legacy managed block.
+ * @param {string} entry entry text.
+ * @returns {boolean} true for a row or insert the block generated itself.
  */
-async function backup(dir, name, undo) {
-  const path = join(dir, name)
-  if (!existsSync(path)) return false
-  const text = await readFile(path, 'utf8')
-  const stamp = Date.now()
-  await copyFile(path, path + '.bak-' + String(stamp))
-  undo.push(async () => { await writeFile(path, text, 'utf8') })
-  return true
+function legacyOwnEntry(entry) {
+  const first = entry.split('\n')[0].trim()
+  if (first.startsWith('- insert:')) return true
+  const match = /^- id:\s*["']?([^"'\s]+)["']?/.exec(first)
+  return match !== null && LEGACY_OWN_IDS.includes(match[1])
+}
+
+/**
+ * Remove the legacy managed block from a profile patch document.
+ *
+ * Rows a user's settings had appended inside the block are kept: they are
+ * re-emitted at the end of the document, where the settings writer put them.
+ *
+ * @param {string} text patch document.
+ * @returns {{text: string, kept: number} | undefined} the new document, or
+ *   undefined when there is no complete legacy block.
+ */
+function withoutLegacyBlock(text) {
+  const start = text.indexOf(LEGACY_BEGIN)
+  if (start === -1) return undefined
+  const end = text.indexOf(LEGACY_END)
+  if (end === -1) return undefined
+  const block = text.slice(start, end + LEGACY_END.length)
+  // Split the block into top-level entries; everything that is not ours is a
+  // user row that must survive the migration.
+  const entries = []
+  let current = null
+  for (const line of block.split('\n')) {
+    if (/^-[ \t]/.test(line)) {
+      if (current !== null) entries.push(current)
+      current = line
+      continue
+    }
+    if (current !== null) current += '\n' + line
+  }
+  if (current !== null) entries.push(current)
+  const kept = entries
+    .filter(entry => !legacyOwnEntry(entry))
+    .map(entry => entry.replace(/\s+$/, ''))
+  const before = text.slice(0, start).replace(/\s+$/, '')
+  const after = text.slice(end + LEGACY_END.length).replace(/^\s+/, '')
+  const pieces = [before, ...kept, after].filter(piece => piece !== '')
+  return { text: pieces.join('\n\n') + '\n', kept: kept.length }
+}
+
+/**
+ * Ensure the profile selects this bundle.
+ * @param {string} dir profile directory.
+ * @returns {Promise<{changed: boolean, bundles: string[]}>} the selection.
+ */
+async function selectBundle(dir) {
+  const manifestPath = join(dir, 'package.json')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const dsh = manifest.dsh ?? {}
+  const profile = dsh.profile ?? {}
+  const bundles = Array.isArray(profile.bundles) ? profile.bundles.slice() : []
+  if (bundles.includes(PACKAGE)) return { changed: false, bundles }
+  bundles.push(PACKAGE)
+  manifest.dsh = { ...dsh, profile: { ...profile, bundles } }
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+  return { changed: true, bundles }
+}
+
+/**
+ * Read the profile's current state for `--check`.
+ * @param {string} dir profile directory.
+ * @returns {{linked: boolean, selected: boolean, legacy: boolean}} facts.
+ */
+function inspectProfile(dir) {
+  const manifest = JSON.parse(readFileSyncSafe(join(dir, 'package.json')) ?? '{}')
+  const bundles = Array.isArray(manifest.dsh?.profile?.bundles) ? manifest.dsh.profile.bundles : []
+  const patch = readFileSyncSafe(join(dir, 'cordis.patch.yml')) ?? ''
+  return {
+    linked: declaredHere(manifest.dependencies?.[PACKAGE], dir) && linkedToBuild(join(dir, 'node_modules', PACKAGE)),
+    selected: bundles.includes(PACKAGE),
+    legacy: patch.includes(LEGACY_BEGIN),
+  }
+}
+
+/**
+ * Read a file, or undefined when it is absent or unreadable.
+ * @param {string} path file path.
+ * @returns {string | undefined} the text.
+ */
+function readFileSyncSafe(path) {
+  try { return existsSync(path) ? readFileSync(path, 'utf8') : undefined } catch { return undefined }
 }
 
 async function main() {
   const dir = profileDir()
-  say('dsh-workspace-vfs installer')
+  say('dsh-workspace-vfs installer (bundle)')
   say('  package   : ' + BUILD_DIR)
   say('  profile   : ' + dir)
   say('')
@@ -225,17 +316,20 @@ async function main() {
 
   if (flags.has('--check')) {
     const result = verifyInstalled(dir)
-    say('verify')
+    const state = inspectProfile(dir)
+    say('check')
     say('  installed : ' + (result.dir ?? '?'))
     say('  real path : ' + (result.realDir ?? '?'))
     say('  version   : ' + (result.version ?? '?'))
+    say('  linked    : ' + (state.linked ? 'yes' : 'no'))
+    say('  selected  : ' + (state.selected ? 'yes (dsh.profile.bundles)' : 'no'))
+    say('  legacy    : ' + (state.legacy ? 'yes (a pre-bundle managed block is still in cordis.patch.yml)' : 'no'))
     if (result.ok) say('  result    : OK, every entry point imports')
     else {
       say('  result    : NOT USABLE')
       for (const problem of result.problems) say('    - ' + problem)
     }
-    if (result.detail.trim() !== '') say('  output    :\n' + result.detail.trim())
-    process.exitCode = result.ok ? 0 : 1
+    process.exitCode = result.ok && state.linked && state.selected && !state.legacy ? 0 : 1
     return
   }
 
@@ -244,15 +338,13 @@ async function main() {
     if (status.running) {
       fail('refusing: DSH is running (' + status.found.join(', ') + ').')
       fail('Quit it completely first: tray -> Quit, and make sure no process is left.')
-      fail('Editing the profile patch while DSH runs can permanently kill sessionController.')
-      fail('Use --force only if you are certain nothing is loaded from this profile.')
+      fail('The profile is read at startup; editing it while DSH runs needs a restart anyway.')
       process.exitCode = 2
       return
     }
   }
 
   const undo = []
-  let patched = false
   try {
     say('step 1  backups')
     for (const name of ['package.json', 'pnpm-lock.yaml', 'cordis.patch.yml']) {
@@ -261,8 +353,8 @@ async function main() {
     }
 
     say('')
-    say('step 2  install as a declared dependency')
-    await ensureInstalled(dir, undo)
+    say('step 2  declare and link the package')
+    await ensureDeclared(dir, undo)
 
     say('')
     say('step 3  verify every entry point imports from the profile')
@@ -272,29 +364,40 @@ async function main() {
     if (!result.ok) {
       for (const problem of result.problems) fail('  problem   : ' + problem)
       if (result.detail.trim() !== '') fail(result.detail.trim())
-      throw new Error('the installed package does not import; leaving the profile patch untouched')
+      throw new Error('the installed package does not import; leaving the profile untouched')
     }
     say('  result    : OK')
 
     say('')
-    say('step 4  write the managed block')
+    say('step 4  migrate a pre-bundle managed block')
     const patchPath = join(dir, 'cordis.patch.yml')
-    const text = await readFile(patchPath, 'utf8')
-    const block = buildBlock(dir)
-    if (sameBlock(withoutForeign(currentBlock(text)), block)) say('  unchanged : the block is already current')
-    else {
-      // Guest rows a settings save appended inside the block are re-emitted
-      // above it instead of being deleted.
-      await writeFile(patchPath, applyBlock(text, block), 'utf8')
-      patched = true
-      say('  written   : ' + patchPath)
+    let patchChanged = false
+    if (existsSync(patchPath)) {
+      const text = await readFile(patchPath, 'utf8')
+      const migrated = withoutLegacyBlock(text)
+      if (migrated === undefined) say('  nothing   : no managed block')
+      else {
+        await writeFile(patchPath, migrated.text, 'utf8')
+        patchChanged = true
+        say('  removed   : legacy managed block (kept ' + String(migrated.kept) + ' user row(s))')
+      }
+    } else {
+      say('  nothing   : no cordis.patch.yml')
     }
 
     say('')
+    say('step 5  select the bundle')
+    const selection = await selectBundle(dir)
+    say(selection.changed
+      ? '  selected  : appended to dsh.profile.bundles'
+      : '  selected  : already in dsh.profile.bundles')
+    say('  bundles   : ' + selection.bundles.join(', '))
+
+    say('')
     say('done. Start DSH now.')
-    say('If anything looks wrong, run tools/profile-patch.mjs disable (with DSH closed)')
-    say('or restore the .bak-* files this run created.')
-    if (patched) say('The stock providers are switched off only while the package imports cleanly.')
+    say('The package shows up on the Plugins page as an installed bundle; disable it there')
+    say('to bring the stock providers back, or run this script again to repair the link.')
+    if (patchChanged) say('cordis.patch.yml was rewritten; a .bak-* copy sits beside it.')
   } catch (error) {
     fail('')
     fail('FAILED: ' + String(error && error.message || error))

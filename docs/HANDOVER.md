@@ -10,20 +10,19 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | https://github.com/lsh255/dsh-workspace-vfs（public） |
-| 分支 | `main`，本地领先 `origin/main` **1 个提交**（`c34c30a`，未推送） |
+| 分支 | `main`，与 `origin/main` 同步 |
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs` |
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
 | 安装 | profile `node_modules/dsh-workspace-vfs` → junction → 源码目录 |
-| 接线 | profile `cordis.patch.yml` 托管块 |
-| 测试 | **181 条 / 9 个文件，全绿** |
+| 接线 | 包内 `cordis.patch.yml`（`dsh.bundle.patch`）+ profile 的 `dsh.profile.bundles` |
+| 测试 | **174 条 / 9 个文件，全绿** |
 | 平台 | 仅 Windows 实测；POSIX 未验证 |
 | 数据 | 4 个工作区（见 §5） |
 
 健康检查（DSH 运行时只读）：
 
 ```sh
-node tools/profile-patch.mjs status       # 期望 PRESENT (plugin wiring active) + imports cleanly
-node tools/install.mjs --check            # 从 profile 真实 import 全部入口
+node tools/install.mjs --check            # linked / selected / legacy + 真实 import 全部入口
 node test/run.mjs                         # 其余八个文件同理
 ```
 
@@ -59,13 +58,15 @@ node test/run.mjs                         # 其余八个文件同理
 | P1-2 | 资源（overlay 配额、runner 并发上限） | ◐ Job 内存/进程数上限未做 |
 | P1-3 | 会话收窄 + 决策账本 | ✅ |
 | P1-4 | 挂载凭据（只在 `/mnt/<name>` 内注入；write-only） | ✅ |
-| 0.3.0 适配 | `fs.sandboxMode` 能力位、`sessions.get()` 新返回形状、托管块外来行、折行 `!!js` 比较 | ✅ |
+| 0.3.0 适配 | `fs.sandboxMode` 能力位、`sessions.get()` 新返回形状 | ✅ |
+| bundle 化 | `dsh.bundle.patch` + `dsh.profile.bundles` 选中；插件页可识别；安装不再需要 `.cmd` | ✅ |
 | 提交语义 | `commit` 发布后重挂基线；`/diff` 按指纹比较；`/pending` + 未提交角标 | ✅ |
 
 最近提交：
 
 | 提交 | 内容 |
 | --- | --- |
+| 本轮 | bundle 化：包内补丁层、离线安装器（`--check`）、删除 `.cmd` 与受管块机制，174 测试 |
 | `c34c30a` | 0.3.0 适配（fs.sandboxMode / spill 属主 / commit rebase / 未提交角标），181 测试 |
 | `fa47ae6` | 交接说明 |
 | `5fb6a6d` | 挂载凭据在审计 argv 里脱敏 |
@@ -84,7 +85,7 @@ node test/run.mjs                         # 其余八个文件同理
 | 6 | 挂载来源校验 | 拒绝把挂载指向别的工区锚点内部（避免递归/遮蔽） |
 | 7 | prune 时孤儿 overlay/state 移到 `trash/` | 现在只删表行，磁盘目录留着 |
 | 8 | POSIX 适配 | 大小写、盘符、`/` 根路径边界 |
-| 9 | `engines` 收紧 | `engines.dsh` 的 `>=0.2.0` 不匹配 `0.3.0-rc.1`（semver prerelease），建议 `>=0.2.0-0 <0.4.0`；`engines.node` 建议 `>=24.22.3` |
+| 9 | `engines.node` 收紧到 `>=24.22.3` | 与宿主一致；`engines.dsh` 已覆盖 0.3.0-rc.1（兼容检查对 prerelease 生效） |
 
 可选（产品向）：访问链三级（read → write → host）、面板显示临时帧历史并手动 pop、
 `/diff`/`/grants` 写前 stale 检查、客户端消费 `useSectionScroller`。
@@ -120,24 +121,24 @@ node test/run.mjs                         # 其余八个文件同理
 
 | 想确认 | 看哪里 |
 | --- | --- |
-| 插件是否接通 | `node tools/profile-patch.mjs status`；`node tools/install.mjs --check` |
+| 插件是否接通 | `node tools/install.mjs --check`（`linked` / `selected` / `legacy` + imports） |
 | 最近发生了什么 | `~/.dsh/storages/dsh-workspace-vfs/audit.log`（JSONL，字段见 DATA-MODEL §4） |
 | 当前权限/策略/用量 | `GET /dsh-workspace-vfs/state`（需要浏览器 cookie） |
 | 未提交改动 | `GET /dsh-workspace-vfs/pending` |
 | 宿主注册的工作区 | `~/.dsh/storages/workspace.json` |
-| 托管块内容 | `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `>>> dsh-workspace-vfs >>>` 段 |
+| 本包的接线行 | 仓库根 `cordis.patch.yml`（`dsh.bundle.patch`），以及 profile `package.json` 的 `dsh.profile.bundles` |
 
 ---
 
 ## 7. 交接注意
 
-0. **安装器离线行为**（2026-12-13）：`install.mjs` 在 profile 已声明同一个 `link:` 且 junction 指回本 checkout 时
-   跳过 pnpm；junction 缺失/指错时就地重建。只有首次安装才调用 pnpm——`link:` 不需要 registry，
-   但 pnpm 11 的供应链校验（`minimumReleaseAge`）会去查所有依赖的元数据，registry 不通时会重试到失败。
-   本机曾因此报 `ECONNRESET`；现已不会在"重装/修复"路径触发。
-1. **托管块里目前有一行外来配置**（`ui-sidebar-documentpreview` / `newFilePreview: true`）落在 `END` 之前。
-   生成器已经能识别并把外来行搬到块上方（`applyBlock` / `foreignEntries`），但**当前磁盘文件没有重写**
-   （按纪律，改 patch 要等 DSH 退出）。下次离线 `install`/`enable` 会自动规整；`disable` 也不会丢这行。
-2. **工作树**：本次文档重写后需要提交；提交前跑全量测试。
+0. **安装器行为**：`install.mjs` 在 profile 已声明同一个 `link:` 且 junction 指回本 checkout 时跳过 pnpm；
+   junction 缺失/指错就地重建。只有首次安装（依赖从未声明）才调用 pnpm——`link:` 不需要 registry，
+   但 pnpm 11 的供应链校验会去查所有依赖的元数据，registry 不通时会重试到失败（曾报 `ECONNRESET`）。
+   安装器同时把包名追加进 `dsh.profile.bundles`，并把旧版本留在 profile 补丁里的受管块迁走（保留用户行）。
+1. **旧受管块已不再使用**：仓库里删掉了 `tools/patch-block.mjs` / `tools/profile-patch.mjs` 与所有 `.cmd`。
+   本机 profile 里若还残留 `>>> dsh-workspace-vfs (managed block) >>>` 段，退出 DSH 后跑一次
+   `node tools/install.mjs` 即可迁走；用户自己的行会被保留。
+2. **工作树**：本次 bundle 化后需要提交；提交前跑全量测试（174 条）。
 3. **重启纪律**：宿主侧改动一次重启，只有 `client.js` 可以 F5；不要让用户为同一批改动重启两次。
 4. **用户偏好**：中文、少打扰（只在必须重启时提醒）、先做再报、给结论先给证据。

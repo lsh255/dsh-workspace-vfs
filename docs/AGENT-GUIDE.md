@@ -18,12 +18,12 @@
 | # | 规则 |
 | --- | --- |
 | R1 | 宿主侧代码（`index.js`/`lib`/`plugin`）改完 **必须重启 DSH**；只有 `client.js` 可以 F5。 |
-| R2 | 改 profile 的 `cordis.patch.yml` **只能在 DSH 完全退出后**用 `node tools/install.mjs` 或 `node tools/profile-patch.mjs enable/disable`，不要手改、不要在运行时点插件页启用。 |
+| R2 | 改 profile 的依赖或 `dsh.profile.bundles` **只能在 DSH 完全退出后**用 `node tools/install.mjs`；不要手改 profile、不要在运行时切换 bundle。 |
 | R3 | 任何工具 `parameters` 必须是 **JSON Schema object root**（`{type:'object', properties:{…}}`），注册前由 `lib/tool-schema.js` 断言；改完先跑 `node test/schema.mjs`。 |
 | R4 | 纯策略写进 `lib/`，不要 import cordis；需要 `ctx` 的写进 `plugin/` 或 `index.js`。 |
 | R5 | 权限只许收窄：子工作区 ≤ 父；会话帧 ≤ 工作区；策略只做减法。不要新增任何"能放宽"的入口。 |
 | R6 | 跨工作区读一律只读；未授权一律 `FS_NOT_FOUND`（不是 `FS_PERMISSION_DENIED`）。 |
-| R7 | 新增/修改服务替换或工具注册后，同步改托管块生成器（`tools/patch-block.mjs`）与 `test/run.mjs` 的托管块断言。 |
+| R7 | 新增/修改服务替换或工具注册后，同步改包内 `cordis.patch.yml`，并跑 `node tools/install.mjs --check`。 |
 | R8 | 一个提交只做一件事；提交前九个测试文件全绿；文档与实现同一次提交更新。 |
 | R9 | 不接管 `ctx.subprocess`。`run_code` 保持宿主并审计 `unconfined`。 |
 | R10 | 不把宿主机密写进世界：子进程环境只来自 allowlist + 显式注入；凭据只以键名进审计。 |
@@ -36,7 +36,7 @@
 | --- | --- |
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs` |
 | 安装 | profile `node_modules/dsh-workspace-vfs` → junction → 源码目录 |
-| 接线 | profile `~/.dsh/profiles/desktop/cordis.patch.yml` 的托管块 |
+| 接线 | 包内 `cordis.patch.yml`（`dsh.bundle.patch`）+ profile 的 `dsh.profile.bundles` 里的包名 |
 | 数据 | `~/.dsh/storages/dsh-workspace-vfs/`（表、overlay、审计、scratch） |
 | 宿主 | DSH 0.3.0-rc.1（`resources/app.asar` 里有源码可查） |
 
@@ -46,22 +46,21 @@ node test/run.mjs && node test/shell.mjs && node test/runner.mjs && node test/sm
   && node test/session.mjs && node test/search.mjs && node test/schema.mjs \
   && node test/client.mjs && node test/policy.mjs
 
-# 接线是否还健康（DSH 运行时只读）
-node tools/profile-patch.mjs status       # 期望：PRESENT (plugin wiring active) + imports cleanly
-node tools/install.mjs --check            # 从 profile 真实 import 全部入口
+# 安装/接线是否还健康（DSH 运行时只读；--force 只跳过"DSH 在运行"的闸门）
+node tools/install.mjs --check
 
 # 运行时状态（浏览器 cookie 才能通过鉴权；命令行 curl 会 401）
 curl -s http://127.0.0.1:<port>/dsh-workspace-vfs/state
 ```
 
 审计与宿主数据：`~/.dsh/storages/dsh-workspace-vfs/audit.log`、
-`~/.dsh/storages/workspace.json`、`~/.dsh/profiles/desktop/cordis.patch.yml`。
+`~/.dsh/storages/workspace.json`、`~/.dsh/profiles/desktop/package.json`（依赖与 bundles）。
 
 ---
 
 ## 3. 一次改动的标准流程
 
-1. **定位层**：纯策略（`lib/`）/ 服务或缝（`plugin/`、`index.js`）/ 客户端（`client.js`）/ 接线（`tools/` 或托管块）/ 文档。
+1. **定位层**：纯策略（`lib/`）/ 服务或缝（`plugin/`、`index.js`）/ 客户端（`client.js`）/ 接线（包内 `cordis.patch.yml` 或 profile 的 `dsh.profile.bundles`）/ 文档。
 2. **先写测试**（`test/run.mjs` 纯函数；`test/smoke.mjs` 真服务；`test/schema.mjs` 工具形状）。
 3. 跑对应文件，再跑全量。
 4. 需要 DSH 侧生效的，请用户重启；只改 `client.js` 的，请用户 F5。
@@ -119,21 +118,21 @@ ctx.tools.register({
 
 ---
 
-## 6. 托管块与接线
+## 6. 接线（bundle）
 
-托管块由 `tools/patch-block.mjs` 生成，`install.mjs`（含装依赖）和 `profile-patch.mjs enable/disable` 写它。
+这个包是一个 **DSH bundle**：接线随包走，不写进 profile 的补丁层。
 
-规则：
-
-1. 每行 `disabled` 都带 `!!js` 闸门（探测 `node_modules/dsh-workspace-vfs/...` 是否存在）；包不在时整块失效、宿主照旧。
-2. 会话工具行必须 `insert` 到 `optional-session-search` **组内**（组隔离了 `sessionQuery` 服务）。
-3. 块内可能出现**外来行**（DSH 设置写入者把新配置追加在数组末尾，正好落在 `END` 之前）。
-   `applyBlock()` 会把它们搬到块上方；`disable` 也保留。修改写块逻辑时保持这个性质。
-4. 写块前先 `withoutForeign(currentBlock) === buildBlock()` 判断是否需要重写；不要用全文比较。
-5. 改完跑 `status`：`managed block: PRESENT (plugin wiring active)` 且 `package: imports cleanly`。
-6. `install.mjs` 的安装步骤在**已 link 的情况下完全离线**：profile 已声明同一个 `link:` 且 junction 指回本
-   checkout 时跳过 pnpm；声明在但 junction 缺失/指错时就地重建 junction。只有"从未声明过"才调用 pnpm
-   （`link:` 本身不需要 registry，但 pnpm 的供应链校验会去查所有依赖的元数据）。
+1. `package.json` 声明 `dsh.bundle.patch: "./cordis.patch.yml"`；客户端的 `dsh.client` 保持独立声明。
+2. 包内 `cordis.patch.yml` 是唯一的接线事实：停用宿主 provider 行、启用 `tool-bash`、插入本包的行。
+   它只在 profile 的 `dsh.profile.bundles` 选中本包时应用；取消选中，宿主 provider 自动回来。
+3. 行 id 保持稳定（`workspace-vfs`、`-fs`、`-shell`、`-spill`、`-search`、`-access`、`-routes`、`-session`）；
+   会话工具行必须 `insert` 在 `optional-session-search` **组内**（该组隔离了 `sessionQuery` 服务）。
+4. 本包必须排在它要停用的行所属 bundle 之后（`dsh-base`、`dsh-web-app`、`dsh-experimental-session-search`）；
+   安装器把包名**追加**到 bundles 末尾，满足这个顺序。
+5. 安装/修复：`node tools/install.mjs`（DSH 退出后）。它只做四件事：声明 `link:` 依赖（已 link 时跳过 pnpm）、
+   就地重建 junction、把包名追加进 bundles、把旧版本留下的受管块从 profile 补丁里迁走（保留用户自己的行）。
+   `--check` 只读，报告 `linked / selected / legacy`。
+6. 不写 profile 的 `cordis.patch.yml`，不提供 `.cmd` 启动器；需要独立开关就用插件页的启用/禁用。
 
 ---
 
@@ -198,7 +197,7 @@ provider 自身 fail-closed（`SANDBOX_UNAVAILABLE` / `SANDBOX_PREPARATION_FAILE
 | I6 | 宿主工作区不可被读（但可以读被授权的虚拟目标） |
 | I7 | 访问链 base 是天花板；降权自由，升权要人批准且只活到回合结束 |
 | I8 | 临时帧活不过 `turn/end` |
-| I9 | 插件缺席 = 宿主照旧（托管块每行都有闸门） |
+| I9 | 插件缺席 = 宿主照旧（取消 bundle 选中或移除依赖，补丁层整体消失） |
 | I10 | 工具 `parameters` 一律 JSON Schema object root |
 
 ---
