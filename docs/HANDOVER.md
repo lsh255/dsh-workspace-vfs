@@ -10,7 +10,7 @@
 | 项 | 值 |
 | --- | --- |
 | 仓库 | https://github.com/lsh255/dsh-workspace-vfs（public） |
-| 版本 | 插件 `0.3.0`；**尚未打 tag**（首次发布 `v0.3.0`，规则见 [VERSIONING](VERSIONING.md)） |
+| 版本 | **`v0.3.0`**（tag 已发布；规则见 [VERSIONING](VERSIONING.md)） |
 | 分支 | `main`，与 `origin/main` 同步 |
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs` |
 | 宿主 | DSH **0.3.0-rc.1**（桌面版，`resources/app.asar` 可查源码） |
