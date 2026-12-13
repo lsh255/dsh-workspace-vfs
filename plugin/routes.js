@@ -454,6 +454,91 @@ export function apply(ctx) {
         sendJson(res, 200, { ok: true, ...diff })
         return
       }
+      if (req.method === 'GET' && action === '/panel') {
+        const sessionId = url.searchParams.get('sessionId') ?? ''
+        const sessions = ctx.get('sessions')
+        const header = sessionId !== '' && sessions !== undefined && sessions !== null && typeof sessions.get === 'function'
+          ? sessions.get(sessionId)?.header
+          : undefined
+        const cwd = header !== undefined && typeof header.cwd === 'string' ? header.cwd : ''
+        let workspace = null
+        let visibility = null
+        if (cwd !== '') {
+          const owner = await svc.workspaceForPath(cwd)
+          if (owner !== undefined) {
+            const entry = svc.store.get(owner.wsId)
+            const diff = await svc.diff(owner.wsId)
+            const titleOf = (id) => {
+              const row = svc.store.get(id)
+              return row !== undefined && typeof row.title === 'string' && row.title !== '' ? row.title : String(id).slice(0, 8)
+            }
+            const grants = entry !== undefined && entry.grants !== null && typeof entry.grants === 'object' ? entry.grants : {}
+            const known = list => (Array.isArray(list) ? list : []).filter(id => typeof id === 'string' && svc.store.get(id) !== undefined)
+            workspace = {
+              id: owner.wsId,
+              title: titleOf(owner.wsId),
+              anchor: entry !== undefined && typeof entry.anchor === 'string' ? entry.anchor : '',
+              kind: entry !== undefined && entry.host === true ? 'passthrough' : 'virtual',
+              access: svc.baseAccessOf(owner.wsId),
+              effectiveAccess: svc.accessOf(owner.wsId),
+              temporary: svc.accessFramesOf(owner.wsId).length,
+              pending: {
+                added: diff.added.length,
+                modified: diff.modified.length,
+                deleted: diff.deleted.length,
+                total: diff.added.length + diff.modified.length + diff.deleted.length,
+              },
+            }
+            visibility = {
+              canRead: known(grants.canRead).map(id => ({ id, title: titleOf(id) })),
+              readableBy: known(grants.readableBy).map(id => ({ id, title: titleOf(id) })),
+            }
+          }
+        }
+        // The agent tree needs the (optional) session query service; without it
+        // the section simply renders nothing.
+        let agents = null
+        const query = ctx.get('sessionQuery')
+        if (sessionId !== '' && query !== undefined && query !== null && typeof query.traceSession === 'function') {
+          try {
+            const trace = await query.traceSession(sessionId, undefined)
+            const workspaceOf = async (record) => {
+              const recordCwd = record !== undefined && record.header !== undefined && typeof record.header.cwd === 'string' ? record.header.cwd : ''
+              if (recordCwd === '') return null
+              const found = await svc.workspaceForPath(recordCwd)
+              if (found === undefined) return null
+              const row = svc.store.get(found.wsId)
+              return row !== undefined && typeof row.title === 'string' && row.title !== '' ? row.title : String(found.wsId).slice(0, 8)
+            }
+            const descendants = []
+            const walk = async (nodes, depth) => {
+              for (const node of nodes) {
+                descendants.push({
+                  id: node.session.header.id,
+                  cwd: typeof node.session.header.cwd === 'string' ? node.session.header.cwd : '',
+                  depth,
+                  workspace: await workspaceOf(node.session),
+                })
+                await walk(node.descendants ?? [], depth + 1)
+              }
+            }
+            await walk(trace.descendants ?? [], 1)
+            const ancestors = []
+            for (const record of trace.ancestors ?? []) {
+              ancestors.push({
+                id: record.header.id,
+                cwd: typeof record.header.cwd === 'string' ? record.header.cwd : '',
+                workspace: await workspaceOf(record),
+              })
+            }
+            agents = { sessionId, ancestors, descendants }
+          } catch {
+            agents = null
+          }
+        }
+        sendJson(res, 200, { ok: true, sessionId, cwd, workspace, visibility, agents })
+        return
+      }
       sendJson(res, 404, { ok: false, error: 'unknown route: ' + action })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

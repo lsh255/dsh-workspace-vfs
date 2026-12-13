@@ -185,6 +185,7 @@
 | `GET /state` | — | `{ok, workspaces:[Row], installedAt}` |
 | `GET /diff?workspaceId=` | — | `{ok, added[], modified[], deleted[]}` |
 | `GET /pending` | — | `{ok, workspaces:[{id,title,anchor,added,modified,deleted,total}]}` |
+| `GET /panel?sessionId=` | — | `{ok, sessionId, cwd, workspace, visibility, agents}`（见下） |
 | `POST /create` | `{parentId, name, mounts?, canRead?, readableBy?}` | `{ok, workspaceId, anchor}` |
 | `POST /mode` | `{workspaceId, host}` | `{ok, workspaceId, host}` |
 | `POST /access` | `{workspaceId, access}` | `{ok, …, effectiveAccess}` |
@@ -197,6 +198,30 @@
 | `POST /ledger/answer` | `{id, approved}` | `{ok, entry}` |
 | `POST /commit` | `{workspaceId}` | `{ok, written, skipped, deleted, epoch, target}` |
 | `POST /discard` | `{workspaceId}` | `{ok}` |
+
+`/panel` 的一次读取（会话面板用；`workspace`/`visibility`/`agents` 都可能为 `null`）：
+
+```json
+{
+  "ok": true,
+  "sessionId": "…",
+  "cwd": "D:\\AI\\DSH_workspace\\vfs-demo",
+  "workspace": {
+    "id": "398153c6…", "title": "vfs-demo", "anchor": "D:\\AI\\DSH_workspace\\vfs-demo",
+    "kind": "virtual", "access": "write", "effectiveAccess": "read", "temporary": 1,
+    "pending": { "added": 0, "modified": 1, "deleted": 0, "total": 1 }
+  },
+  "visibility": {
+    "canRead": [{ "id": "…", "title": "demo2" }],
+    "readableBy": [{ "id": "…", "title": "DSH_workspace" }]
+  },
+  "agents": {
+    "sessionId": "…",
+    "ancestors": [{ "id": "…", "cwd": "…", "workspace": "DSH_workspace" }],
+    "descendants": [{ "id": "…", "cwd": "…", "depth": 1, "workspace": "vfs-demo" }]
+  }
+}
+```
 
 `Row`（`/state` 的一行）：
 

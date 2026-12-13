@@ -54,9 +54,16 @@ await test('apply fills the sidebar slot without throwing', async () => {
     },
   }
   await registered[0].apply(ctx)
-  assert.equal(slotsRegistered.length, 1)
+  assert.equal(slotsRegistered.length, 3)
   assert.equal(slotsRegistered[0].options.name, 'sidebar.workspaces')
   assert.equal(typeof slotsRegistered[0].component, 'function')
+  // The other two fill the 0.3 Session panel with our sections.
+  assert.deepEqual(slotsRegistered.slice(1).map(row => row.options.id), ['workspace-vfs', 'workspace-vfs-agents'])
+  assert.deepEqual(slotsRegistered.slice(1).map(row => row.options.name), [
+    'conversation.session.panel.section',
+    'conversation.session.panel.section',
+  ])
+  assert.equal(typeof slotsRegistered[1].component, 'function')
 })
 
 await test('the bundle carries the mount and grant controls', async () => {
@@ -235,6 +242,34 @@ await test('the chip is drawn only for the workspace that owns the open conversa
   assert.ok(source.includes('refreshStatus'))
   assert.ok(source.includes("cache: 'no-store'"))
   assert.ok(source.includes('refreshStatus();'))
+})
+
+/**
+ * Lift the two pure panel helpers out of the bundle.
+ */
+function liftedPanelNames() {
+  const match = /function panelNames\(list\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'panelNames(list) is in the bundle')
+  return new Function(match[0] + '\nreturn panelNames')()
+}
+
+await test('the panel names list reads 无 when empty and joins with 、', async () => {
+  const panelNames = liftedPanelNames()
+  assert.equal(panelNames([]), '无')
+  assert.equal(panelNames(undefined), '无')
+  assert.equal(panelNames([{ title: 'vfs-demo' }, { title: 'demo2' }]), 'vfs-demo、demo2')
+})
+
+await test('the Session panel sections read /panel and open a session on click', async () => {
+  // One host read feeds both sections; the route carries the session id.
+  assert.ok(source.includes('/dsh-workspace-vfs/panel?sessionId='))
+  assert.ok(source.includes("cache: \"no-store\""))
+  // The agent tree flattens ancestors/self/descendants and navigates on click.
+  assert.ok(source.includes('panelOpenSession'))
+  assert.ok(source.includes("kind: \"ancestor\""))
+  assert.ok(source.includes("kind: \"self\""))
+  assert.ok(source.includes("kind: \"child\""))
+  assert.ok(source.includes('WorkspacePanelSection') && source.includes('AgentsPanelSection'))
 })
 
 console.log('')
