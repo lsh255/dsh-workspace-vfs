@@ -330,37 +330,52 @@ await test('every session tree node, including the current one, carries the stat
   const lookups = (source.match(/statusOf\(row\.id\)/g) ?? []).length
   assert.equal(lookups >= 2, true, 'session rows and tree rows both read the status table')
   // Both renderers share one dot helper, so the colours cannot drift apart.
-  assert.ok(source.includes('panelDotClass(status)') && source.includes('panelDotClass(row.status)'))
+  assert.ok(source.includes('panelDotClass(status)'))
   const renderers = (source.match(/panelDotClass\(/g) ?? []).length
-  assert.equal(renderers >= 4, true, 'definition plus session, tree and activity call sites')
+  assert.equal(renderers >= 3, true, 'definition plus the session-list and tree call sites')
 })
 
 /**
- * Lift the workspace-scoped session selector out of the bundle.
+ * Lift the capped, workspace-grouped session list out of the bundle.
  */
-function liftedSessionsOfWorkspace() {
-  const match = /function sessionsOfWorkspace\(known, sessionId, workspaceTitle\) \{[\s\S]*?\n    \}/.exec(source)
-  assert.ok(match !== null, 'sessionsOfWorkspace(known, sessionId, workspaceTitle) is in the bundle')
-  return new Function(match[0] + '\nreturn sessionsOfWorkspace')()
+function liftedPanelSessionGroups() {
+  const match = /function panelSessionGroups\(known, self, statusOf, limit\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'panelSessionGroups(known, self, statusOf, limit) is in the bundle')
+  return new Function(match[0] + '\nreturn panelSessionGroups')()
 }
 
-await test('the 会话 section lists this workspace conversations newest first, then 代理', async () => {
-  const select = liftedSessionsOfWorkspace()
+await test('the 会话 list keeps seven rows, live agents first, grouped by workspace', async () => {
+  const group = liftedPanelSessionGroups()
+  const live = new Set(['live-1', 'live-2'])
+  const statusOf = (id) => live.has(id) ? { key: 'running', label: '运行中' } : null
   const known = [
-    { id: 'self', workspace: 'demo2', createdAt: 5 },
-    { id: 'older', workspace: 'demo2', createdAt: 10 },
-    { id: 'newer', workspace: 'demo2', createdAt: 30 },
-    { id: 'other-workspace', workspace: 'vfs-demo', createdAt: 40 },
+    { id: 'idle-new', workspace: 'demo2', createdAt: 90 },
+    { id: 'live-1', workspace: 'vfs-demo', createdAt: 10 },
+    { id: 'idle-old', workspace: 'demo2', createdAt: 1 },
+    { id: 'live-2', workspace: 'demo2', createdAt: 5 },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: 'bulk-' + i, workspace: 'demo2', createdAt: 100 + i })),
   ]
-  assert.deepEqual(select(known, 'self', 'demo2').map(row => row.id), ['newer', 'older'])
-  // Without a workspace there is nothing to scope to, and a broken list must not throw.
-  assert.deepEqual(select(known, 'self', ''), [])
-  assert.deepEqual(select(undefined, 'self', 'demo2'), [])
-  // The agent tree is a labelled sub-part that only appears when a relationship exists.
+  const self = { id: 'self', title: '当前会话', workspace: 'demo2' }
+  const groups = group(known, self, statusOf, 7)
+  const rows = groups.flatMap((entry) => entry.rows)
+  // Seven rows at most, with the current session pinned on top.
+  assert.equal(rows.length, 7)
+  assert.equal(rows[0].id, 'self')
+  // Groups follow first-seen order, and each group keeps the active-first order.
+  assert.deepEqual(groups.map((entry) => entry.name), ['demo2', 'vfs-demo'])
+  assert.deepEqual(groups[0].rows.map((row) => row.id), ['self', 'live-2', 'bulk-7', 'bulk-6', 'bulk-5', 'bulk-4'])
+  assert.deepEqual(groups[1].rows.map((row) => row.id), ['live-1'])
+  // The lamp is driven by live state only: an idle row has no active flag.
+  assert.equal(rows.find((row) => row.id === 'idle-new') ?? null, null)
+  assert.equal(rows.filter((row) => row.active).length, 2)
+})
+
+await test('a row without a live agent renders no lamp at all', async () => {
+  // Both renderers guard the dot with `status === null ? null :`, so an idle
+  // conversation gets no grey placeholder.
+  assert.equal((source.match(/status === null \? null :/g) ?? []).length >= 2, true)
   assert.ok(source.includes("children: '代理'"))
-  assert.ok(source.includes('treeRows.length === 1 ? []'))
-  assert.ok(source.includes("'本会话'"))
-  // The session rows are keyed by session and open on click.
+  assert.ok(source.includes('treeRows.length > 1'))
   assert.ok(source.includes('"session:" + row.id'))
   assert.ok(source.includes('panelOpenSession(row.id)'))
 })
@@ -377,11 +392,11 @@ await test('the Session panel sections read /panel and open a session on click',
   // Rows show the session title, not the raw id.
   assert.ok(source.includes('labelOf(row)'))
   assert.ok(source.includes('agents.title'))
-  // Live conversations are grouped by workspace, six rows at most.
-  assert.ok(source.includes("children: '活动会话'"))
+  // One capped, workspace-grouped list: live agents first, seven rows.
+  assert.ok(source.includes('panelSessionGroups(known,'))
   assert.ok(source.includes('agents.sessions'))
   assert.ok(source.includes('useSessionStatuses'))
-  assert.ok(source.includes('shown >= 6'))
+  assert.ok(source.includes('statusOf, 7)'))
   assert.ok(source.includes('css.panelGroupName'))
   assert.ok(source.includes("label: () => '会话'"))
   assert.ok(source.includes('WorkspacePanelSection') && source.includes('AgentsPanelSection'))
@@ -398,8 +413,8 @@ await test('the workspace section mirrors the sidebar chip and lists readable wo
   assert.ok(source.includes('css.panelLine + " " + css.panelLink'))
   // Status is a coloured dot, never a word in the row.
   assert.ok(source.includes('panelDotRunning') && source.includes('panelDotWaiting') && source.includes('panelDotDone'))
-  assert.ok(source.includes('title: row.status.label'))
-  assert.equal(source.includes('children: row.status.label'), false)
+  assert.ok(source.includes('title: status.label'))
+  assert.equal(source.includes('children: status.label'), false)
   // The status hook must stay above the early return: a conditional hook drops the section.
   const hookAt = source.indexOf('const statuses = useSessionStatuses()')
   const returnAt = source.indexOf('if (agents === null || agents === void 0) return null;', hookAt - 400)

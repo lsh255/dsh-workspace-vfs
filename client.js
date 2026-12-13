@@ -568,18 +568,46 @@ window.__ModuleLoader__.load({
       return css.panelDot + " " + (status.key === "running" ? css.panelDotRunning : status.key === "waiting" ? css.panelDotWaiting : css.panelDotDone);
     }
 
-    /** Sessions that belong to one workspace, newest first; the current one is excluded. */
-    function sessionsOfWorkspace(known, sessionId, workspaceTitle) {
-      if (workspaceTitle === "" || !Array.isArray(known)) return [];
-      return known
-        .filter((row) => row !== null && row !== void 0 && row.id !== sessionId && row.workspace === workspaceTitle)
-        .slice()
-        .sort((left, right) => Number(right.createdAt ?? 0) - Number(left.createdAt ?? 0));
-    }
     /**
-     * The "会话" section: the conversations of the workspace this panel is open
-     * on, then the agent relationship when this conversation has one, then live
-     * sessions from other workspaces.
+     * The 会话 list: at most `limit` rows, sessions with a live agent first,
+     * grouped by workspace in first-seen order. The current session is pinned
+     * on top so a workspace with one conversation still shows a row.
+     */
+    function panelSessionGroups(known, self, statusOf, limit) {
+      const cap = Number.isSafeInteger(limit) && limit > 0 ? limit : 7;
+      const rows = [];
+      const seen = new Set([self.id]);
+      rows.push({ ...self, self: true, active: statusOf(self.id) !== null });
+      for (const row of Array.isArray(known) ? known : []) {
+        if (row === null || row === void 0 || typeof row.id !== "string" || seen.has(row.id)) continue;
+        seen.add(row.id);
+        rows.push({ ...row, active: statusOf(row.id) !== null });
+      }
+      // Self first, then live agents (newest first), then everything else.
+      const rest = rows.slice(1).sort((left, right) => {
+        if (left.active !== right.active) return left.active ? -1 : 1;
+        return Number(right.createdAt ?? 0) - Number(left.createdAt ?? 0);
+      });
+      const picked = [rows[0], ...rest].slice(0, cap);
+      const groups = [];
+      const index = new Map();
+      for (const row of picked) {
+        const name = typeof row.workspace === "string" && row.workspace !== "" ? row.workspace : '未归属工作区';
+        let group = index.get(name);
+        if (group === void 0) {
+          group = { name: name, rows: [] };
+          index.set(name, group);
+          groups.push(group);
+        }
+        group.rows.push(row);
+      }
+      return groups;
+    }
+
+    /**
+     * The "会话" section: at most seven conversations, sessions with a live
+     * agent first, grouped by workspace; then the agent relationship when this
+     * conversation has one.
      */
     function AgentsPanelSection(props) {
       const data = usePanelData(props.sessionId);
@@ -592,90 +620,51 @@ window.__ModuleLoader__.load({
       const workspaceTitle = data.workspace === null || data.workspace === void 0 ? "" : data.workspace.title;
       const known = Array.isArray(agents.sessions) ? agents.sessions : [];
 
-      // 1. The conversations of this workspace, newest first. The current
-      //    session is pinned on top and marked, so a single-session workspace
-      //    still shows a list instead of an empty section.
-      const siblings = sessionsOfWorkspace(known, agents.sessionId, workspaceTitle);
-      const sessionRows = [{ id: agents.sessionId, title: agents.title, self: true }, ...siblings];
-      const sessionList = sessionRows.map((row) => {
-        const status = statusOf(row.id);
-        return /* @__PURE__ */ jsxs("div", {
-          className: css.panelAgent + (row.self === true ? " " + css.panelAgentSelf : ""),
-          title: row.id,
-          onClick: row.self === true ? void 0 : () => panelOpenSession(row.id),
-          children: [
-            /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
-            status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
-            /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.self === true ? '本会话' : "" })
-          ]
-        }, "session:" + row.id);
-      });
+      const groups = panelSessionGroups(known, { id: agents.sessionId, title: agents.title, workspace: workspaceTitle }, statusOf, 7);
+      const parts = [];
+      for (const group of groups) {
+        if (groups.length > 1) {
+          parts.push(/* @__PURE__ */ jsx("div", { className: css.panelGroupName, children: group.name }, "group:" + group.name));
+        }
+        for (const row of group.rows) {
+          // A lamp only exists while the session has a live agent: an idle
+          // conversation gets no dot at all, not a grey one.
+          const status = statusOf(row.id);
+          parts.push(/* @__PURE__ */ jsxs("div", {
+            className: css.panelAgent + (row.self === true ? " " + css.panelAgentSelf : ""),
+            title: row.id,
+            onClick: row.self === true ? void 0 : () => panelOpenSession(row.id),
+            children: [
+              /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
+              status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
+              /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.self === true ? '本会话' : "" })
+            ]
+          }, "session:" + row.id));
+        }
+      }
 
-      // 2. The agent relationship, only when there is something to show.
+      // The agent relationship, only when there is something to show.
       const treeRows = [];
       (agents.ancestors ?? []).slice().reverse().forEach((row) => treeRows.push({ ...row, kind: "ancestor" }));
       treeRows.push({ id: agents.sessionId, title: agents.title, kind: "self" });
       (agents.descendants ?? []).forEach((row) => treeRows.push({ ...row, kind: "child", depth: row.depth }));
-      const tree = treeRows.length === 1 ? [] : treeRows.map((row) => {
-        const depth = row.kind === "child" ? row.depth : 0;
-        const workspace = row.workspace === null || row.workspace === void 0 ? "" : row.workspace;
-        const status = statusOf(row.id);
-        return /* @__PURE__ */ jsxs("div", {
-          className: css.panelAgent + (row.kind === "self" ? " " + css.panelAgentSelf : ""),
-          style: { paddingLeft: String(depth * 12) + "px" },
-          title: (workspace === "" ? "" : workspace + " · ") + row.id,
-          onClick: row.kind === "self" ? void 0 : () => panelOpenSession(row.id),
-          children: [
-            /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
-            status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
-            /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.kind === "self" ? '本会话' : workspace })
-          ]
-        }, row.id + ":" + row.kind);
-      });
-
-      // 3. Live conversations in other workspaces, grouped, at most six.
-      const activeRows = [];
-      for (const row of known) {
-        if (workspaceTitle !== "" && row.workspace === workspaceTitle) continue;
-        const status = statusOf(row.id);
-        if (status !== null) activeRows.push({ ...row, status });
-      }
-      const groups = [];
-      const groupIndex = new Map();
-      let shown = 0;
-      for (const row of activeRows) {
-        if (shown >= 6) break;
-        const name = row.workspace === null || row.workspace === void 0 || row.workspace === "" ? '未归属工作区' : row.workspace;
-        let group = groupIndex.get(name);
-        if (group === void 0) {
-          group = { name: name, rows: [] };
-          groupIndex.set(name, group);
-          groups.push(group);
-        }
-        group.rows.push(row);
-        shown += 1;
-      }
-      const parts = [];
-      parts.push(...sessionList);
-      if (tree.length > 0) {
+      if (treeRows.length > 1) {
         parts.push(/* @__PURE__ */ jsx("div", { className: css.panelSubhead, children: '代理' }, "tree-head"));
-        parts.push(...tree);
-      }
-      if (groups.length > 0) {
-        parts.push(/* @__PURE__ */ jsx("div", { className: css.panelSubhead, children: '活动会话' }, "active-head"));
-        for (const group of groups) {
-          parts.push(/* @__PURE__ */ jsxs("div", { className: css.panelGroup, children: [
-            /* @__PURE__ */ jsx("div", { className: css.panelGroupName, children: group.name }, "group:" + group.name),
-            group.rows.map((row) => /* @__PURE__ */ jsxs("div", {
-              className: css.panelAgent,
-              title: row.id,
-              onClick: () => panelOpenSession(row.id),
-              children: [
-                /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
-                /* @__PURE__ */ jsx("span", { className: panelDotClass(row.status), title: row.status.label })
-              ]
-            }, "active:" + row.id))
-          ] }, "group:" + group.name));
+        for (const row of treeRows) {
+          const depth = row.kind === "child" ? row.depth : 0;
+          const workspace = row.workspace === null || row.workspace === void 0 ? "" : row.workspace;
+          const status = statusOf(row.id);
+          parts.push(/* @__PURE__ */ jsxs("div", {
+            className: css.panelAgent + (row.kind === "self" ? " " + css.panelAgentSelf : ""),
+            style: { paddingLeft: String(depth * 12) + "px" },
+            title: (workspace === "" ? "" : workspace + " · ") + row.id,
+            onClick: row.kind === "self" ? void 0 : () => panelOpenSession(row.id),
+            children: [
+              /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
+              status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
+              /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.kind === "self" ? '本会话' : workspace })
+            ]
+          }, row.id + ":" + row.kind));
         }
       }
       return /* @__PURE__ */ jsx("div", { className: css.panelBody, children: parts });
