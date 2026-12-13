@@ -62,7 +62,7 @@ node test/run.mjs                         # 其余八个文件同理
 | bundle 化 | `dsh.bundle.patch` + `dsh.profile.bundles` 选中；插件页可识别；安装不再需要 `.cmd` | ✅ |
 | 热启用护栏 | `lib/handover.js` 的 `assertFree()`：stock provider 还占着 `fs`/`shell`/`spillStore` 时给出 "Restart DSH" 提示，而不是裸的重复注册 | ✅ |
 | 提交语义 | `commit` 发布后重挂基线；`/diff` 按指纹比较；`/pending` + 未提交角标 | ✅ |
-| 当前工作区角标 | 侧栏当前会话所在行显示 `当前 · 直通/虚拟 · 可写/只读`（含临时），随对话切换 | ✅ |
+| 当前工作区角标 | 侧栏当前会话所在行显示 `当前 · 物理/虚拟 · 可写/只读`（含临时），随对话切换 | ✅ |
 
 最近提交：
 

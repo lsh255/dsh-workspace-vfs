@@ -55,7 +55,7 @@
 | `installedAt` | ISO string | 插件首次安装时刻；决定"哪些工作区是 legacy"（**缺失会被重新写入**，所以别手删） |
 | `anchor` | string | 工作区根目录的**宿主绝对路径**，唯一寻址方案 |
 | `title` | string | 显示名；`/state` 以宿主注册表为准，这里只是收养时的快照 |
-| `host` | boolean | `true` = 直通（读写落盘）；`false` = 虚拟世界（overlay） |
+| `host` | boolean | `true` = 物理（passthrough，读写落盘；UI 标签「物理」）；`false` = 虚拟世界（overlay） |
 | `kind` | `'passthrough' \| 'virtual'` | **派生字段**，每次 load 由 `host` 重算，不信任磁盘旧值 |
 | `mounts[]` | array | 见 §2.1 |
 | `grants` | object | `{canRead[], readableBy[]}`，两个拼写归一成同一张有向图 |

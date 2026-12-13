@@ -220,7 +220,7 @@ function liftedWorkspaceStatus() {
 
 await test('the current-workspace chip states kind, access and a temporary frame', async () => {
   const label = liftedWorkspaceStatus()
-  assert.equal(label({ kind: 'passthrough', access: 'write', temporary: 0 }), '直通 · 可写')
+  assert.equal(label({ kind: 'passthrough', access: 'write', temporary: 0 }), '物理 · 可写')
   assert.equal(label({ kind: 'virtual', access: 'read', temporary: 0 }), '虚拟 · 只读')
   assert.equal(label({ kind: 'virtual', access: 'read', temporary: 2 }), '虚拟 · 只读 · 临时')
   assert.equal(label(undefined), undefined)

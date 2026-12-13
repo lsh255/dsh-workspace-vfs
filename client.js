@@ -406,7 +406,7 @@ window.__ModuleLoader__.load({
      */
     function describeWorkspaceStatus(status) {
       if (status === void 0 || status === null) return void 0;
-      const kind = status.kind === "passthrough" ? '直通' : '虚拟';
+      const kind = status.kind === "passthrough" ? '物理' : '虚拟';
       const access = status.access === "read" ? '只读' : '可写';
       const temporary = (status.temporary ?? 0) > 0 ? ' · 临时' : "";
       return kind + ' · ' + access + temporary;
@@ -877,12 +877,12 @@ window.__ModuleLoader__.load({
                         children: label
                       }
                     ),
-                    kinds[view.workspaceId] === "passthrough" ? /* @__PURE__ */ jsx("span", { className: css.meta, title: "直通磁盘：读写直接落到磁盘，没有文件权限隔离", children: "直通" }, "kind") : null,
+                    kinds[view.workspaceId] === "passthrough" ? /* @__PURE__ */ jsx("span", { className: css.meta, title: "物理磁盘：读写直接落到磁盘，没有文件权限隔离", children: "物理" }, "kind") : null,
                     currentStatus === void 0 ? null : /* @__PURE__ */ jsx(
                       "span",
                       {
                         className: css.currentBadge,
-                        title: "当前对话所在的工作区：" + (status.kind === "passthrough" ? "直通磁盘，读写直接落盘" : "虚拟世界，写入先落 overlay") + "；访问模式 " + (status.access === "read" ? "只读" : "可写") + (status.temporary > 0 ? "（含临时帧）" : ""),
+                        title: "当前对话所在的工作区：" + (status.kind === "passthrough" ? "物理磁盘，读写直接落盘" : "虚拟世界，写入先落 overlay") + "；访问模式 " + (status.access === "read" ? "只读" : "可写") + (status.temporary > 0 ? "（含临时帧）" : ""),
                         children: "当前 · " + currentStatus
                       },
                       "current"
@@ -981,7 +981,7 @@ window.__ModuleLoader__.load({
                 /* @__PURE__ */ jsx("div", { className: css.hoverTitle, children: view.title }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverPath, children: view.path }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: counts }),
-                /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: kinds[view.workspaceId] === "passthrough" ? "直通磁盘 · 读写直接落盘（无文件权限隔离）" : "虚拟工作区 · 读写经 overlay" }),
+                /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: kinds[view.workspaceId] === "passthrough" ? "物理磁盘 · 读写直接落盘（无文件权限隔离）" : "虚拟工作区 · 读写经 overlay" }),
                 /* @__PURE__ */ jsx("div", { className: css.hoverTime, children: fmt(TEXT.hoverCreated, { time: absoluteTime(Date.parse(view.createdAt)) }) })
               ] }),
               copyText: view.path,
