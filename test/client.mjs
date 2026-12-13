@@ -279,6 +279,39 @@ await test('a session status maps to 运行中 / 等审批 / 刚完成', async (
   assert.equal(label(undefined), null)
 })
 
+/**
+ * Lift the dot-class renderer; it only reads `css`, which the harness supplies.
+ */
+function liftedPanelDotClass() {
+  const match = /function panelDotClass\(status\) \{[\s\S]*?\n    \}/.exec(source)
+  assert.ok(match !== null, 'panelDotClass(status) is in the bundle')
+  const css = {
+    panelDot: 'wst-panelDot',
+    panelDotRunning: 'wst-panelDotRunning',
+    panelDotWaiting: 'wst-panelDotWaiting',
+    panelDotDone: 'wst-panelDotDone',
+  }
+  return new Function('css', match[0] + '\nreturn panelDotClass')(css)
+}
+
+await test('the dot colour follows running / waiting / done', async () => {
+  const dot = liftedPanelDotClass()
+  assert.equal(dot({ key: 'running' }), 'wst-panelDot wst-panelDotRunning')
+  assert.equal(dot({ key: 'waiting' }), 'wst-panelDot wst-panelDotWaiting')
+  assert.equal(dot({ key: 'done' }), 'wst-panelDot wst-panelDotDone')
+  // An unknown key must still produce a dot, never an undefined class.
+  assert.equal(dot({ key: 'other' }), 'wst-panelDot wst-panelDotDone')
+})
+
+await test('every session tree node, including the current one, carries the status dot', async () => {
+  // The tree node reads the same status table the activity list does.
+  assert.ok(source.includes('panelStatusOf(statuses.get(row.id))'))
+  // Both renderers share one dot helper, so the colours cannot drift apart.
+  assert.ok(source.includes('panelDotClass(row.status)'))
+  const renderers = (source.match(/panelDotClass\(/g) ?? []).length
+  assert.equal(renderers >= 3, true, 'definition plus the tree and activity call sites')
+})
+
 await test('the Session panel sections read /panel and open a session on click', async () => {
   // One host read feeds both sections; the route carries the session id.
   assert.ok(source.includes('/dsh-workspace-vfs/panel?sessionId='))

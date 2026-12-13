@@ -517,6 +517,11 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    /** Class list for one live-status dot; the colour carries the meaning, the title carries the words. */
+    function panelDotClass(status) {
+      return css.panelDot + " " + (status.key === "running" ? css.panelDotRunning : status.key === "waiting" ? css.panelDotWaiting : css.panelDotDone);
+    }
+
     /** Indented agent tree, then the whole session list for a root conversation. */
     function AgentsPanelSection(props) {
       const data = usePanelData(props.sessionId);
@@ -532,6 +537,9 @@ window.__ModuleLoader__.load({
       const body = rows.map((row) => {
         const depth = row.kind === "child" ? row.depth : 0;
         const workspace = row.workspace === null || row.workspace === void 0 ? "" : row.workspace;
+        // The tree node carries the same live status the activity list shows, so
+        // the session the user is looking at is not the only one without a lamp.
+        const status = statuses !== null && typeof statuses.get === "function" ? panelStatusOf(statuses.get(row.id)) : null;
         return /* @__PURE__ */ jsxs("div", {
           className: css.panelAgent + (row.kind === "self" ? " " + css.panelAgentSelf : ""),
           style: { paddingLeft: String(depth * 12) + "px" },
@@ -539,6 +547,7 @@ window.__ModuleLoader__.load({
           onClick: row.kind === "self" ? void 0 : () => panelOpenSession(row.id),
           children: [
             /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
+            status === null ? null : /* @__PURE__ */ jsx("span", { className: panelDotClass(status), title: status.label }),
             /* @__PURE__ */ jsx("span", { className: css.panelAgentMeta, children: row.kind === "self" ? '本会话' : workspace })
           ]
         }, row.id + ":" + row.kind);
@@ -579,7 +588,7 @@ window.__ModuleLoader__.load({
             children: [
               /* @__PURE__ */ jsx("span", { className: css.panelAgentName, children: labelOf(row) }),
               /* @__PURE__ */ jsx("span", {
-                className: css.panelDot + " " + (row.status.key === "running" ? css.panelDotRunning : row.status.key === "waiting" ? css.panelDotWaiting : css.panelDotDone),
+                className: panelDotClass(row.status),
                 title: row.status.label
               })
             ]
