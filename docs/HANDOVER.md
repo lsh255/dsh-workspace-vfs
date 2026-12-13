@@ -15,7 +15,7 @@
 | 源码目录 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（就是仓库工作副本） |
 | 安装形态 | profile `node_modules\dsh-workspace-vfs` → **junction** → 上面那个目录 |
 | 接线 | profile `cordis.patch.yml` 里的托管块（§1.2） |
-| 测试 | `node test/run.mjs` … 9 个文件，共 **172** 条断言 |
+| 测试 | `node test/run.mjs` … 9 个文件，共 **181** 条断言 |
 | 平台 | Windows 实测；POSIX 未测 |
 
 **三条命令确认环境还健康**（DSH 运行时就能跑，只读）：
@@ -156,7 +156,7 @@ insert   workspace-vfs, -fs, -spill, -search, -access, -routes, -shell
    实测边界：新增无关行是安全的；重复注册 service / 同名工具才会炸。
 2. **改宿主的 patch 一律离线**：`INSTALL.cmd`（或 `node tools/install.mjs`），它会 import 验证再写块、失败自动回滚。
 3. **改完怎么让用户看到**：宿主模块 → **重启 DSH**；只有 `client.js` → **F5**。一次改动尽量只要求一次重启。
-4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，172 条，改完必须全绿；
+4. **测试**：`node test/{run,shell,runner,smoke,session,search,schema,client,policy}.mjs`，181 条，改完必须全绿；
    新增工具务必测 `execute()` 本身；参数 schema 由 `test/schema.mjs` 兜住。
 5. **新增/修改任何工具注册**：`parameters` 必须是 JSON Schema object root，不要用 `defineTool()` 的裸表简写；
    改完先跑 `node test/schema.mjs`，再去碰 profile。

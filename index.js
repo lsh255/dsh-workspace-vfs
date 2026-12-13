@@ -10,6 +10,7 @@
  */
 
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { AuditLog } from './lib/audit.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from './lib/access.js'
@@ -41,6 +42,15 @@ export const name = 'workspace-vfs'
 const MARKER = '.dsh-workspace-vfs'
 
 function nowIso() { return new Date().toISOString() }
+
+/**
+ * Content hash of one file, the token commit and diff compare against.
+ * @param {Uint8Array} bytes file content.
+ * @returns {string} sha1 hex.
+ */
+function sha1Hex(bytes) {
+  return createHash('sha1').update(bytes).digest('hex')
+}
 
 /**
  * Copy one directory tree from a source into the anchor, never deleting.
@@ -794,17 +804,73 @@ export class WorkspaceVfs {
     const modified = []
     const deleted = []
     for (const file of files) {
-      if (Object.hasOwn(overlay.meta.base, file)) modified.push(file)
-      else added.push(file)
+      const base = overlay.meta.base[file]
+      if (base === undefined) {
+        added.push(file)
+        continue
+      }
+      // A committed file keeps its overlay content (that IS the world's disk),
+      // so "pending" is decided by comparing it with the fingerprint commit
+      // recorded for the anchor copy.
+      let hash
+      try { hash = sha1Hex(await overlay.readBytes(file)) } catch { hash = undefined }
+      if (hash !== base.hash) modified.push(file)
     }
     for (const tombstone of overlay.meta.tombstones) deleted.push(tombstone)
     return { added, modified, deleted }
   }
 
   /**
+   * Every virtual workspace with uncommitted overlay changes.
+   *
+   * Read-only: a workspace whose overlay directory was never created has
+   * nothing pending and is skipped without creating it, and a passthrough
+   * workspace has no overlay at all.
+   *
+   * @returns {Promise<Array<{id: string, title: string, anchor: string,
+   *   added: number, modified: number, deleted: number, total: number}>>} the
+   *   dirty workspaces, in table order.
+   */
+  async pendingCounts() {
+    const out = []
+    for (const [id, entry] of this.store.entries()) {
+      if (entry === undefined || entry === null || entry.host === true) continue
+      const overlay = new Overlay(this.root, id)
+      try {
+        const info = await stat(overlay.contentDir)
+        if (!info.isDirectory()) continue
+      } catch { continue }
+      await overlay.init()
+      const diff = await this.diff(id)
+      const total = diff.added.length + diff.modified.length + diff.deleted.length
+      if (total === 0) continue
+      out.push({
+        id,
+        title: typeof entry.title === 'string' && entry.title !== '' ? entry.title : entry.anchor,
+        anchor: entry.anchor,
+        added: diff.added.length,
+        modified: diff.modified.length,
+        deleted: diff.deleted.length,
+        total,
+      })
+    }
+    return out
+  }
+
+  /**
    * Write the overlay into the anchor directory (the explicit commit action).
+   *
+   * The overlay is the virtual world's disk, so a commit does not delete its
+   * content: it publishes each pending file to the anchor and then *rebases*
+   * the pending-change baseline onto the bytes it just wrote. That is what the
+   * epoch bump records. Consequences: the diff is empty immediately after a
+   * commit, committing twice writes nothing, and the workspace still reads the
+   * file (from the overlay, which now equals the anchor). Tombstones are
+   * applied to the anchor and then dropped.
+   *
    * @param {string} wsId workspace id.
-   * @returns {Promise<{written: number, target: string}>} what happened.
+   * @returns {Promise<{written: number, skipped: number, deleted: number,
+   *   epoch: number, target: string}>} what happened.
    */
   async commit(wsId) {
     const entry = this.store.get(wsId)
@@ -812,19 +878,47 @@ export class WorkspaceVfs {
     const overlay = new Overlay(this.root, wsId)
     await overlay.init()
     const files = await overlay.files()
+    const tombstones = [...overlay.meta.tombstones]
     let written = 0
+    let skipped = 0
+    let deleted = 0
+    const committed = []
     for (const file of files) {
+      const bytes = await overlay.readBytes(file)
+      const hash = sha1Hex(bytes)
+      const base = overlay.meta.base[file]
+      // Already on the anchor with these exact bytes (a previous commit, or a
+      // file only read since): nothing to write.
+      if (base !== undefined && base.hash === hash) { skipped++; continue }
       const target = join(entry.anchor, ...normalizeVPath(file).slice(1).split('/'))
       await mkdir(join(target, '..'), { recursive: true })
-      await writeFile(target, await overlay.readBytes(file))
+      await writeFile(target, bytes)
+      committed.push({ vpath: file, base: { hash, size: bytes.length } })
       written++
     }
-    for (const tombstone of overlay.meta.tombstones) {
+    for (const tombstone of tombstones) {
       const target = join(entry.anchor, ...normalizeVPath(tombstone).slice(1).split('/'))
-      try { const info = await stat(target); if (info.isFile()) await (await import('node:fs/promises')).rm(target, { force: true }) } catch { /* nothing to delete */ }
+      try {
+        const info = await stat(target)
+        if (info.isFile()) {
+          const { rm } = await import('node:fs/promises')
+          await rm(target, { force: true })
+          deleted++
+        }
+      } catch { /* nothing to delete */ }
     }
-    await this.audit.log({ kind: 'commit', wsId, written, target: entry.anchor })
-    return { written, target: entry.anchor }
+    await overlay.applyCommit(committed, tombstones)
+    const epoch = await this.store.mutate(db => {
+      const row = db.workspaces[wsId]
+      const previous = Number(row.overlay?.epoch ?? 0)
+      row.overlay = { ...(row.overlay ?? {}), epoch: previous + 1, committedAt: nowIso() }
+      return row.overlay.epoch
+    })
+    // The cached world holds the pre-commit in-memory metadata; drop it so the
+    // rebased fingerprints and the cleared tombstones take effect.
+    this.invalidate(wsId)
+    await this.audit.log({ kind: 'commit', wsId, written, skipped, deleted, epoch, target: entry.anchor })
+    return { written, skipped, deleted, epoch, target: entry.anchor }
   }
 
   /**
@@ -836,7 +930,14 @@ export class WorkspaceVfs {
     const { removeOverlay } = await import('./lib/overlay.js')
     await removeOverlay(this.root, wsId)
     this.invalidate(wsId)
-    await this.audit.log({ kind: 'discard', wsId })
+    // A discard starts a new overlay generation just like a commit does.
+    const epoch = await this.store.mutate(db => {
+      const row = db.workspaces[wsId]
+      if (row === undefined) return undefined
+      row.overlay = { ...(row.overlay ?? {}), epoch: Number(row.overlay?.epoch ?? 0) + 1, discardedAt: nowIso() }
+      return row.overlay.epoch
+    })
+    await this.audit.log({ kind: 'discard', wsId, ...(epoch === undefined ? {} : { epoch }) })
   }
 }
 

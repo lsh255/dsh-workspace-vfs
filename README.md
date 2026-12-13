@@ -401,7 +401,7 @@ every host-side module.
 
 ## Tests
 
-172 assertions, no framework:
+181 assertions, no framework:
 
 ```sh
 node test/run.mjs       # paths, grants, overlay, vfs, reconcile, access chain,
@@ -410,7 +410,7 @@ node test/shell.mjs     # the virtual shell's command language
 node test/runner.mjs    # controlled runner: allowlist, timeout, env allowlist,
                         # sandbox wrapper (confined / fallback / fail-closed)
 node test/smoke.mjs     # service + ctx.fs/ctx.shell integration, policy, access,
-                        # sandbox mode advertisement
+                        # sandbox mode advertisement, spill owner resolution
 node test/policy.mjs    # policy matching, hidden paths, inheritance, impact
 node test/session.mjs   # session-access policy, plugin shape, and every
                         # tool's execute() against the real result shapes

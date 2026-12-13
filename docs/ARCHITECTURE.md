@@ -67,7 +67,7 @@
 | `grants`|`{canRead:[], readableBy:[]}`，两个拼写同一张有向图 |
 | `access`|`'read' \| 'write'`，访问链的**基础档**；缺省 = write |
 | `policy`| `{denyCommands, allowCommands, hidePaths}`：工作区**自己的**规则；有效策略在读取时把祖先规则折叠进来（deny/hide 并集、allow 交集） |
-| `overlay.epoch` | overlay 代数（提交/丢弃后重置） |
+| `overlay.epoch` | overlay 代数：`commit` / `discard` 后 +1（同时写 `committedAt` / `discardedAt`），见 §3.5 |
 | `installedAt` | 表级：插件首次安装时刻，用于判定"legacy 工作区" |
 
 ### 3.2 纯内存
@@ -97,6 +97,20 @@ frame 形状：`{to, from, by, sessionId, reason, createdAt, approved}`
 `access-temporary`、`access-popped`、`access-expired`、`session-cross-read`、
 `policy-set`、`policy-denied`、`policy-hidden`、`policy-narrowed`、`policy-popped`、`policy-expired`、
 `ledger-recorded`、`ledger-answered`、`commit`、`discard`、`route-rejected`
+
+### 3.5 commit 语义（2026-12-13）
+
+`commit` 把 overlay 的**待提交**内容发布到锚点，然后把"待提交基线"重挂到刚写出的字节上：
+
+1. 逐文件比较 `meta.base[file].hash`（上次提交记录的锚点副本指纹）：一致 → `skipped`，不重写；
+2. 不一致或没有基线 → 写入锚点并记录新指纹（`written`）；
+3. 墓碑对应的锚点文件删除（`deleted`），随后清掉已应用的墓碑；
+4. `overlay.epoch + 1` 并写 `committedAt`；`discard` 同样 +1（写 `discardedAt`）；
+5. 审计 `commit` 记 `{written, skipped, deleted, epoch, target}`。
+
+**overlay 内容不删**：`/` 就是虚拟世界的磁盘（I2），删文件会让它从世界里消失。
+所以"清理已提交文件"实现为**重置待提交基线**——提交后 `/diff` 为空、再提交 `written=0`、
+文件仍可读可写。真正的 `read-through`（锚点当只读底层）会改变 I1/I2，未做。
 
 ---
 
@@ -251,6 +265,7 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 | `workspaceRegistry` | 工作区权威列表（id/path/title/createdAt） | 对账跳过，收养不可用 |
 | `sessionQuery` | 会话搜索/读取（在 isolate group 内） | 会话工具不激活 |
 | `approval` | 升权批准 | 拿不到批准 → 拒绝升权 |
+| `sandboxPolicy` | 部署沙箱 mode；`ctx.fs.sandboxMode` 取它的默认档，DSH 的文件工具据此决定是否把逐次 policy 下发到写入口 | 缺 `sandboxMode` → `write`/`edit`/`apply_patch` 不受 `read-only` preset 约束（bash 仍受） |
 | `webServer` | 客户端路由（`/dsh-workspace-vfs/*`，无鉴权） | 客户端功能降级为不可用 |
 | `session/event`|`turn/end` → 清理临时权限 | 临时权限会留到进程结束 |
 | `workingDirectory` | 工具侧判断调用者 cwd | 回退到 session header |
@@ -266,7 +281,10 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 - profile `package.json`里是`link:` 依赖（受管，pnpm 不会清）；
 - 托管块写在 profile `cordis.patch.yml`，每行都带 `!!js` 闸门；
 - `install.mjs` 四步事务：备份 → 装依赖 → **import 验证** → 写块；
-- `profile-patch.mjs enable` 也会先 import 验证，失败拒绝。
+- `profile-patch.mjs enable` 也会先 import 验证，失败拒绝；
+- **外来行**：DSH 的设置写入者把新配置追加在数组末尾，也就是 `END` 之前，于是用户设置会落进块里。
+  `patch-block.mjs` 的 `foreignEntries` / `withoutForeign` / `applyBlock` 负责识别并把它们**搬到块上方**再重写
+  （`disable` 同样保留），判定 stale 时忽略外来行；`comparable()` 还会压平被折行的 `!!js` 标量。
 
 托管块内容（6 行 + 1 个组内插入）：
 
@@ -293,6 +311,15 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
   **复制会话引用**，复制 `标题 · 工作区名`——**不带锚点路径**（物理路径不该被粘进对话）；
   粘贴回来后用 §8 的 `workspace` 参数区分同名会话。
 - 访问模式状态行：`describeAccess(access, temporary)` —— 有临时帧时显示"临时，本回合结束回落"和基础档；
+- **未提交角标**（2026-12-13）：客户端轮询 `GET /dsh-workspace-vfs/pending`（服务端 `svc.pendingCounts()`，
+  只读、不创建 overlay），有未提交改动的工作区在标题后显示「N 未提交」；点击直接打开**同一个**权限面板
+  （diff + 提交/丢弃 + 挂载/授权），所以提交入口只有一个。
+  刷新时机：5s 轮询 + `items`（会话列表）变化 + 窗口 `focus` / `visibilitychange` + 提交/丢弃后强制；
+  请求带 `cache: 'no-store'` 与 `?ts=`，响应统一 `cache-control: no-store` —— 徽标不能看缓存。
+- **面板里的 diff 是文件清单**：`+ path` / `~ path` / `− path` 逐行渲染（等宽字体、按类型着色、空态「无未提交改动」），
+  上面的「虚拟层改动：新增/修改/删除」只作为汇总行。
+  为什么不做"退出时拦截"：DSH 的桌面壳只认 `{activeTasks, scheduledTasks}` 两个布尔（见 `dsh-desktop-host`
+  的 quit inspection），没有插件扩展点；角标是唯一"退出前一定看得见"的做法。
 - 标题行右侧两个 `iconButton`：**刷新**（重新加载客户端，重新同步工作区与 session 列表）与**新建工作区**；
   session 列表由宿主的 client store 推送，客户端侧没有单独的"重拉列表" API，所以刷新按钮走整页 reload
   （展开状态存在 `dsh.workspaceVfs.view.v1`，reload 不会丢）。
@@ -303,16 +330,16 @@ host     = !isNew || physical             （宿主直通；空目录才做虚�
 
 | 文件 | 断言 | 覆盖 |
 | --- | --- | --- |
-| `test/run.mjs` | 35 | paths / grants / overlay / vfs / store（含 kind 迁移）/ **overlay 配额** / **挂载凭据校验** / 对账 / 访问链策略 / 托管块语义比较 |
+| `test/run.mjs` | 39 | paths / grants / overlay（含 **commit rebase**）/ vfs / store（含 kind 迁移）/ **overlay 配额** / **挂载凭据校验** / 对账 / 访问链策略 / 托管块语义比较（**外来行保留**、**折行 `!!js`**） |
 | `test/shell.mjs` | 11 | 虚拟 shell 的命令语言（引号、变量、管道、重定向、内建） |
 | `test/runner.mjs` | 16 | 受控 runner（回收、超时、env allowlist、stdin、沙箱包装/降级/fail-closed、denial 与 runnerFailed 分类、**并发上限**、审计） |
-| `test/smoke.mjs` | 34 | **真服务**：注册/收养/peer/commit/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明 + **配额** + **会话收窄/账本** + **挂载凭据注入** |
+| `test/smoke.mjs` | 38 | **真服务**：注册/收养/peer/**commit（rebase、二次提交 0 写、墓碑落锚点）**/**未提交计数**/沙箱/进程路径/访问链执行/大小写 + **ctx.shell 执行器** + **策略拦截/隐藏路径/继承** + 沙箱模式声明（含 `ctx.fs.sandboxMode` 能力位）+ **配额** + **会话收窄/账本** + **挂载凭据注入** + **溢写属主反解** |
 | `test/policy.mjs` | 12 | 命令前缀/通配匹配、allow 交集、隐藏路径 glob 与祖先、继承折叠、隐藏视图、影响预览 |
 | `test/session.mjs` | 30 | 会话策略 + **每个工具的 execute()** 喂真实形状 + 标题匹配与 workspace 归一 |
 | `test/search.mjs` | 10 | **按 agent scope 注册** + glob/grep 的 execute()：相对路径、不穿透锚点、include、非法正则、重名 |
 | `test/schema.mjs` | 13 | 10 个工具的 `parameters` 形状：object root、required 提升、属性类型、JSON 往返、裸表必拒 |
-| `test/client.mjs` | 11 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言 |
-| 合计 | **172** | 无框架，纯 `node:assert` |
+| `test/client.mjs` | 12 | 从 bundle 里抠出纯函数跑（describeGrants / describeAccess / workspaceLabel）+ 接线断言（含**未提交角标**） |
+| 合计 | **181** | 无框架，纯 `node:assert` |
 
 策略：
 1. **纯策略进 lib/**（access / grants / reconcile / session-access / policy），不依赖 cordis，直接单测；
@@ -477,6 +504,9 @@ curl http://127.0.0.1:<port>/dsh-workspace-vfs/state
 
 # overlay 改动
 curl "http://127.0.0.1:<port>/dsh-workspace-vfs/diff?workspaceId=<id>"
+
+# 每个工作区的未提交计数（角标的数据源；只读，不创建 overlay）
+curl "http://127.0.0.1:<port>/dsh-workspace-vfs/pending"
 
 # 托管块与包状态（离线开关用）
 node tools/profile-patch.mjs status

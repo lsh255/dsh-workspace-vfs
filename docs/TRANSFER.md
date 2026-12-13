@@ -11,6 +11,15 @@
 
 ## 明天第一件事
 
+> **2026-12-13 夜更新：宿主已升到 0.3.0-rc.1。** 核对结果见 [UPGRADE-0.3.0](UPGRADE-0.3.0.md)。
+> 插件整体仍能工作（shell 接管、工具注册与路径、搜索遮蔽、客户端 slot 都实测正常），但有两处必须修：
+> ① `plugin/spill.js` 用 `sessions.get().session.header` 取 cwd，0.3.0 改成返回 Session → 溢写文件从不落盘（已实测复现）；
+> ② `ctx.fs` 缺 `sandboxMode` 能力位 → `read-only` preset 下 `write`/`edit`/`apply_patch` 不被拦（安全）。
+> 另有 runner 沙箱 root 泄漏、沙箱失败 fail-open 两项建议一并处理。下面的"健壮性两项"排在它们之后。
+> 托管块那个"外来行会被 enable 删掉"的坑也修了（`applyBlock` 把外来行搬到块上方，`disable` 同样保留，
+> 折行 `!!js` 不再误判 stale）；profile 目录里 30+ 份快照已清到每类文件一份最新。
+> **注意**：当前 `cordis.patch.yml` 没有在 DSH 运行时改写（按纪律），那行设置仍在块内、但已无害。
+
 1. 让用户 **重启 DSH**（激活 `5fb6a6d` 的审计脱敏；其余验证过的代码已在运行）。
 2. 然后从 **健壮性** 里挑两个小项做（建议顺序）：
    - **挂载来源校验**：拒绝把挂载指向别的工区锚点内部（避免递归/遮蔽）。
@@ -25,7 +34,7 @@
 | 源码 | `D:\AI\DSH_workspace\build\dsh-workspace-vfs`（仓库工作副本） |
 | 安装 | profile `node_modules\dsh-workspace-vfs` → **junction** → 源码目录 |
 | 接线 | profile `cordis.patch.yml` 末尾的托管块（全 `!!js` 闸门） |
-| DSH | `C:\Users\Administrator\AppData\Local\Programs\DeepSeek Harness`（0.2.2-rc.5 系） |
+| DSH | `C:\Users\Administrator\AppData\Local\Programs\DeepSeek Harness`（**0.3.0-rc.1**；适配清单见 [UPGRADE-0.3.0](UPGRADE-0.3.0.md)） |
 | 平台 | 仅 Windows 实测；POSIX 未测 |
 
 **健康检查**（DSH 运行时可跑，只读）：

@@ -6,6 +6,7 @@ import { WorkspaceVfs } from '../index.js'
 import { WorkspaceFileSystem } from '../plugin/fs.js'
 import { WorkspaceShell } from '../plugin/shell.js'
 import { apply as applyShell } from '../plugin/shell.js'
+import { WorkspaceSpillStore } from '../plugin/spill.js'
 
 let passed = 0, failed = 0
 const failures = []
@@ -96,11 +97,54 @@ await test('peer writes are refused', async () => {
   assert.equal(caught.code, 'FS_PERMISSION_DENIED')
 })
 
-await test('commit writes the overlay into the anchor', async () => {
+await test('commit publishes the overlay, rebases the diff and bumps the epoch', async () => {
   const result = await svc.commit('w-child')
   assert.equal(result.written, 1)
+  assert.equal(result.skipped, 0)
+  assert.equal(result.deleted, 0)
+  assert.equal(result.epoch, 2)
   const { readFile } = await import('node:fs/promises')
   assert.equal(await readFile(join(childAnchor, 'notes.md'), 'utf8'), '# hello')
+  // The overlay is the world's disk, not staging: the file stays readable.
+  const read = await provider.resolve('notes.md', { cwd: childAnchor })
+  assert.equal(await provider.readText(read), '# hello')
+  // Nothing is pending any more, and committing again writes nothing.
+  assert.deepEqual(await svc.diff('w-child'), { added: [], modified: [], deleted: [] })
+  const again = await svc.commit('w-child')
+  assert.equal(again.written, 0)
+  assert.equal(again.skipped, 1)
+  assert.equal(again.epoch, 3)
+})
+
+await test('pendingCounts lists the workspaces with uncommitted overlay changes', async () => {
+  const created = await provider.resolve('pending.md', { cwd: childAnchor })
+  await provider.writeText(created, 'p')
+  const pending = await svc.pendingCounts()
+  const row = pending.find(entry => entry.id === 'w-child')
+  assert.ok(row, 'the dirty workspace is listed')
+  assert.equal(row.added, 1)
+  assert.equal(row.modified, 0)
+  assert.equal(row.deleted, 0)
+  assert.equal(row.total, 1)
+  assert.equal(row.title, 'sub')
+  await svc.commit('w-child')
+  assert.equal((await svc.pendingCounts()).some(entry => entry.id === 'w-child'), false)
+})
+
+await test('commit applies a deletion to the anchor and clears its tombstone', async () => {
+  const created = await provider.resolve('temp.txt', { cwd: childAnchor })
+  await provider.writeText(created, 'temp')
+  await svc.commit('w-child')
+  const doomed = await provider.resolve('temp.txt', { cwd: childAnchor })
+  await provider.deleteFile(doomed)
+  assert.deepEqual((await svc.diff('w-child')).deleted, ['/temp.txt'])
+  const result = await svc.commit('w-child')
+  assert.equal(result.deleted, 1)
+  const { readFile } = await import('node:fs/promises')
+  let missing
+  try { await readFile(join(childAnchor, 'temp.txt'), 'utf8') } catch (error) { missing = error.code }
+  assert.equal(missing, 'ENOENT')
+  assert.deepEqual((await svc.diff('w-child')).deleted, [])
 })
 
 await test('read-only sandbox policy refuses writes', async () => {
@@ -108,6 +152,26 @@ await test('read-only sandbox policy refuses writes', async () => {
   let caught
   try { await provider.writeText(target, 'x', undefined, undefined, { mode: 'read-only' }) } catch (error) { caught = error }
   assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+})
+
+await test('the filesystem advertises the deployment sandbox mode so the preset policy reaches writes', async () => {
+  // Without the capability fact DSH's file tools pass no sandboxPolicy at all,
+  // so a read-only permission preset would never fence a write.
+  assert.equal(provider.sandboxMode, undefined)
+  services.set('sandboxPolicy', { defaultMode: 'read-only' })
+  assert.equal(provider.sandboxMode, 'read-only')
+  const fenced = await provider.resolve('fenced.md', { cwd: childAnchor })
+  let caught
+  try { await provider.writeText(fenced, 'x', undefined, undefined, { mode: 'read-only' }) } catch (error) { caught = error }
+  assert.equal(caught.code, 'FS_PERMISSION_DENIED')
+  // A resolving service (the 0.3.0 shape) reports the same default, and a
+  // writable default lets the tool layer's policy through.
+  services.set('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write' }) })
+  assert.equal(provider.sandboxMode, 'workspace-write')
+  await provider.writeText(fenced, 'ok', undefined, undefined, { mode: 'workspace-write' })
+  assert.equal(await provider.readText(fenced), 'ok')
+  services.delete('sandboxPolicy')
+  assert.equal(provider.sandboxMode, undefined)
 })
 
 
@@ -438,6 +502,24 @@ await test('the advertised sandbox mode follows the provider, not the preset', a
   services.delete('sandbox')
   assert.equal(new WorkspaceShell(ctx).sandboxMode, undefined)
   services.delete('sandboxPolicy')
+})
+
+await test('spill finds the producing workspace through sessions.get on both host shapes', async () => {
+  const store = new WorkspaceSpillStore(ctx)
+  // 0.3.0: sessions.get() answers the Session itself, so the header is `.header`.
+  services.set('sessions', { get: () => ({ header: { id: 's-spill', cwd: childAnchor } }) })
+  const persisted = await store.saveText({ owner: { sessionId: 's-spill' }, source: {}, suggestedName: 'big-result.txt', content: 'x'.repeat(64) })
+  assert.doesNotMatch(persisted.retrievalHint, /not persisted/)
+  const world = await svc.worldFor('w-child')
+  assert.equal(await world.readText(persisted.locator), 'x'.repeat(64))
+  // Earlier builds wrapped the Session as `.session`; the same lookup must work.
+  services.set('sessions', { get: () => ({ session: { header: { id: 's-spill', cwd: childAnchor } } }) })
+  const legacy = await store.saveText({ owner: { sessionId: 's-spill' }, source: {}, suggestedName: 'legacy.txt', content: 'y' })
+  assert.doesNotMatch(legacy.retrievalHint, /not persisted/)
+  // No sessions service at all keeps the honest fallback.
+  services.delete('sessions')
+  const unowned = await store.saveText({ owner: { sessionId: 's-none' }, source: {}, suggestedName: 'u.txt', content: 'z' })
+  assert.match(unowned.retrievalHint, /not persisted/)
 })
 
 await test('the overlay quota refuses a write that would cross the cap and reports usage', async () => {

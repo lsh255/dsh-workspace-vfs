@@ -1,6 +1,7 @@
 /** Minimal assertion harness: no framework, no dependency. */
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, writeFile, readdir } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { normalizeVPath, toVirtual, toHost, isInsideVPath } from '../lib/paths.js'
@@ -11,7 +12,7 @@ import { mountEnvKeys, normalizeMountEnv, parseMountEnvText } from '../lib/mount
 import { Store, normalizeTable } from '../lib/store.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
-import { buildBlock, sameBlock } from '../tools/patch-block.mjs'
+import { applyBlock, BEGIN, buildBlock, currentBlock, detachBlock, END, foreignEntries, sameBlock, withoutForeign } from '../tools/patch-block.mjs'
 import { World, VfsError } from '../lib/vfs.js'
 
 let passed = 0
@@ -106,6 +107,26 @@ await test('writes, lists, reads and tombstones', async () => {
   await o.remove('/a/b.txt')
   assert.equal(await o.has('/a/b.txt'), false)
   assert.deepEqual(await o.list('/a'), [])
+})
+
+await test('a commit rebase records the published hash and clears applied tombstones', async () => {
+  const o = new Overlay(pluginRoot, 'ws-rebase')
+  await o.init()
+  await o.write('/keep.txt', 'keep')
+  await o.write('/gone.txt', 'gone')
+  await o.remove('/gone.txt')
+  const hash = createHash('sha1').update(Buffer.from('keep')).digest('hex')
+  await o.applyCommit([{ vpath: '/keep.txt', base: { hash, size: 4 } }], ['/gone.txt'])
+  // The content survives (the overlay is the world's disk); only the pending
+  // baseline changed.
+  assert.equal(await o.read('/keep.txt'), 'keep')
+  assert.equal(o.meta.base['/keep.txt'].hash, hash)
+  assert.deepEqual(o.meta.tombstones, [])
+  // Persisted, so a fresh instance sees the rebase.
+  const reloaded = new Overlay(pluginRoot, 'ws-rebase')
+  await reloaded.init()
+  assert.equal(reloaded.meta.base['/keep.txt'].hash, hash)
+  assert.deepEqual(reloaded.meta.tombstones, [])
 })
 
 console.log('vfs')
@@ -304,6 +325,46 @@ await test('a block with a different probe path is stale', async () => {
 await test('a missing block is never current', async () => {
   assert.equal(sameBlock(undefined, buildBlock('C:\\a')), false)
   assert.equal(sameBlock(buildBlock('C:\\a'), undefined), false)
+})
+
+await test('a row a settings save appended inside the block is carried above it', async () => {
+  const dir = 'C:\\Users\\x\\.dsh\\profiles\\desktop'
+  const block = buildBlock(dir)
+  const guest = '- id: ui-sidebar-documentpreview\n  name: "@deepseek-ai/dsh-client-ui-sidebar-documentpreview"\n  config:\n    newFilePreview: true'
+  // DSH's settings writer appends a new row at the end of the array, which is
+  // exactly where END sits: the row lands inside the managed block.
+  const inside = block.replace(END, guest + '\n\n' + END)
+  assert.deepEqual(foreignEntries(inside), [guest], 'the guest row must be recognised')
+  assert.equal(sameBlock(withoutForeign(inside), block), true, 'a guest row must not read as staleness')
+  const doc = '- id: agent-default-model\n  config:\n    provider: deepseek\n\n' + inside + '\n'
+  const next = applyBlock(doc, block)
+  assert.match(next, /- id: agent-default-model/, 'the rest of the document survives')
+  assert.equal(next.indexOf('ui-sidebar-documentpreview') < next.indexOf(BEGIN), true, 'the guest row must move above the block')
+  assert.equal(foreignEntries(currentBlock(next)).length, 0, 'no guest row is left inside')
+  assert.equal(sameBlock(currentBlock(next), block), true)
+})
+
+await test('disabling the block keeps a guest row that lived inside it', async () => {
+  const block = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
+  const guest = '- id: ui-sidebar-documentpreview\n  config:\n    newFilePreview: true'
+  const inside = block.replace(END, guest + '\n' + END)
+  const { body, foreign } = detachBlock(inside + '\n')
+  assert.deepEqual(foreign, [guest])
+  assert.equal(body.includes(BEGIN), false)
+  const out = body.replace(/\s*$/, '\n') + foreign.join('\n') + '\n'
+  assert.match(out, /ui-sidebar-documentpreview/)
+})
+
+await test('a folded !!js probe still counts as current', async () => {
+  const fresh = buildBlock('C:\\Users\\x\\.dsh\\profiles\\desktop')
+  // A YAML emitter folds the long tool-bash probe at its own width.
+  const lines = fresh.split('\n')
+  const at = lines.findIndex(line => line.includes('process.platform === "win32"'))
+  const [head, tail] = lines[at].split(' && ')
+  lines.splice(at, 1, head + ' &&', '    ' + tail)
+  const folded = lines.join('\n')
+  assert.notEqual(folded, fresh)
+  assert.equal(sameBlock(folded, fresh), true)
 })
 
 await test('the block takes over the shell providers and keeps run_code on subprocess', async () => {

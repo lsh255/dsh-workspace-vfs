@@ -61,7 +61,9 @@ async function readJson(req) {
 
 function sendJson(res, status, body) {
   const payload = Buffer.from(JSON.stringify(body), 'utf8')
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': payload.length })
+  // Every payload here is a live projection; a cached copy would show a stale
+  // diff or a stale badge.
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': payload.length, 'cache-control': 'no-store' })
   res.end(payload)
 }
 
@@ -438,6 +440,12 @@ export function apply(ctx) {
         const body = await readJson(req)
         await svc.discard(String(body.workspaceId ?? ''))
         sendJson(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'GET' && action === '/pending') {
+        await svc.ready
+        const workspaces = await svc.pendingCounts()
+        sendJson(res, 200, { ok: true, workspaces })
         return
       }
       if (req.method === 'GET' && action === '/diff') {

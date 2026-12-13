@@ -104,6 +104,29 @@ export class WorkspaceFileSystem {
     this.defaultCwd = config.cwd ?? ''
   }
 
+  /**
+   * The sandbox mode this provider honors on mutations, or undefined without a
+   * policy service.
+   *
+   * DSH's file tools read this capability fact to decide whether to resolve a
+   * policy at all: when it is undefined they pass no `sandboxPolicy`, so a
+   * `read-only` permission preset would never reach the writes below. The
+   * deployment default is enough here — a per-session override is resolved by
+   * the tool layer and arrives as the per-call policy.
+   *
+   * @returns {string | undefined} the deployment sandbox mode.
+   */
+  get sandboxMode() {
+    if (typeof this.ctx?.get !== 'function') return undefined
+    const policy = this.ctx.get('sandboxPolicy')
+    if (policy === undefined || policy === null) return undefined
+    if (typeof policy.defaultMode === 'string') return policy.defaultMode
+    if (typeof policy.resolve === 'function') {
+      try { return policy.resolve({}).mode } catch { /* no default to report */ }
+    }
+    return undefined
+  }
+
   /** The workspace service, ready. */
   async service() {
     const svc = this.ctx.get('workspaceVfs')

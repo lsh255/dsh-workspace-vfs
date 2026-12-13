@@ -11,12 +11,13 @@
 | [PITFALLS](PITFALLS.md) | 踩坑的人 | 按事故编号的教训（Cordis、schema、powershell、隐藏路径……）。 |
 | [HISTORY](HISTORY.md) | 想知道"为什么变成现在这样"的人 | 按日期记录的实施与验证流水（测试数随阶段变化）。 |
 | [TRANSFER](TRANSFER.md) | 下一个会话 / 明天的接手人 | 30 秒状态、明天第一件事、最近提交、关键文件、操作纪律。 |
+| [UPGRADE-0.3.0](UPGRADE-0.3.0.md) | 跟着宿主升级的人 | DSH 0.3.0-rc.1 的内核改动、逐缝核对结论、P0/P1 改动清单（含实测证据）。 |
 
 ## 当前状态（2026-12-13）
 
 | 项 | 状态 |
 | --- | --- |
-| 测试 | **172 条**，9 个文件，`node test/*.mjs` 全绿 |
+| 测试 | **181 条**，9 个文件，`node test/*.mjs` 全绿 |
 | P0 执行缝 | ✅ shell 接管、env allowlist、工作区策略、passthrough 显式化、审计 |
 | P1-1 沙箱 | ✅ 借 DSH `ctx.sandbox`（Windows ACL 受限令牌）；virtual 收窄到 `workspace-write` |
 | P1-2 资源 | ◐ overlay 配额 + runner 并发已做；Job 内存/活动进程数上限未做（需 native） |

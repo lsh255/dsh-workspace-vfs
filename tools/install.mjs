@@ -30,7 +30,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BEGIN, PACKAGE, buildBlock, currentBlock, sameBlock, stripBlock } from './patch-block.mjs'
+import { applyBlock, PACKAGE, buildBlock, currentBlock, sameBlock, withoutForeign } from './patch-block.mjs'
 import { verifyInstalled } from './verify.mjs'
 
 // Resolved through symlinks: run from the installed junction and this still
@@ -209,10 +209,11 @@ async function main() {
     const patchPath = join(dir, 'cordis.patch.yml')
     const text = await readFile(patchPath, 'utf8')
     const block = buildBlock(dir)
-    const body = text.includes(BEGIN) ? stripBlock(text) : text
-    if (sameBlock(currentBlock(text), block)) say('  unchanged : the block is already current')
+    if (sameBlock(withoutForeign(currentBlock(text)), block)) say('  unchanged : the block is already current')
     else {
-      await writeFile(patchPath, body.replace(/\s*$/, '\n') + '\n' + block + '\n', 'utf8')
+      // Guest rows a settings save appended inside the block are re-emitted
+      // above it instead of being deleted.
+      await writeFile(patchPath, applyBlock(text, block), 'utf8')
       patched = true
       say('  written   : ' + patchPath)
     }

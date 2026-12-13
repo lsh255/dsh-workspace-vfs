@@ -21,7 +21,7 @@
 
 import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { BEGIN, buildBlock, currentBlock, sameBlock, stripBlock } from './patch-block.mjs'
+import { applyBlock, BEGIN, buildBlock, currentBlock, detachBlock, sameBlock, withoutForeign } from './patch-block.mjs'
 import { verifyInstalled } from './verify.mjs'
 
 const SESSION_BUNDLE = '@deepseek-ai/dsh-experimental-session-search'
@@ -54,7 +54,9 @@ const file = join(dir, 'cordis.patch.yml')
 const text = await readFile(file, 'utf8')
 const block = buildBlock(dir)
 const present = text.includes(BEGIN)
-const stale = present && !sameBlock(currentBlock(text), block)
+// Compare our own rows only: a user setting that DSH appended at the end of the
+// array lives inside the block but is not ours, and must not read as staleness.
+const stale = present && !sameBlock(withoutForeign(currentBlock(text)), block)
 const verification = verifyInstalled(dir)
 
 if (command === 'status' || command === 'verify') {
@@ -88,8 +90,9 @@ if (command === 'status' || command === 'verify') {
     console.log('already enabled and up to date; nothing to do')
   } else {
     await copyFile(file, file + '.bak-' + Date.now())
-    const body = present ? stripBlock(text) : text
-    await writeFile(file, body.replace(/\s*$/, '\n') + '\n' + block + '\n', 'utf8')
+    // `applyBlock` keeps any guest rows that a settings save appended inside the
+    // block (they are re-emitted just above it) instead of deleting them.
+    await writeFile(file, applyBlock(text, block), 'utf8')
     console.log(present ? 'refreshed: managed block rewritten (backup kept beside the file)'
       : 'enabled: managed block appended (backup kept beside the file)')
     const sessions = await sessionBundleInstalled(dir)
@@ -105,7 +108,10 @@ if (command === 'status' || command === 'verify') {
     console.log('already disabled; nothing to do')
   } else {
     await copyFile(file, file + '.bak-' + Date.now())
-    await writeFile(file, stripBlock(text), 'utf8')
+    // Disabling must not delete a user setting that ended up inside the block.
+    const detached = detachBlock(text)
+    const guests = detached.foreign.length === 0 ? '' : detached.foreign.join('\n') + '\n'
+    await writeFile(file, detached.body.replace(/\s*$/, '\n') + guests, 'utf8')
     console.log('disabled: managed block removed')
   }
   console.log('start DSH to return to the stock providers.')

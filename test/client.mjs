@@ -67,6 +67,22 @@ await test('the bundle carries the mount and grant controls', async () => {
   assert.ok(source.includes('/dsh-workspace-vfs/commit'))
 })
 
+await test('the tree polls pending changes and badges an uncommitted workspace', async () => {
+  assert.ok(source.includes('/dsh-workspace-vfs/pending'))
+  assert.ok(source.includes('refreshPending'))
+  assert.ok(source.includes('pendingById'))
+  assert.ok(source.includes('wst-dirtyBadge'))
+  // The badge opens the existing permissions panel, so there is one commit path.
+  assert.ok(source.includes('openPermissions'))
+  // The panel's diff is a per-file list, not just three counts.
+  assert.ok(source.includes('css.diffList'))
+  assert.ok(source.includes('wst-diffAdded') && source.includes('wst-diffModified') && source.includes('wst-diffDeleted'))
+  // A user action must not wait for the poll.
+  assert.ok(source.includes('refreshPending(true)'))
+  // Live projections are never cacheable.
+  assert.ok(source.includes("cache: 'no-store'"))
+})
+
 /**
  * Lift the one-line state renderer out of the bundle by its signature, the same
  * way describeGrants is exercised.

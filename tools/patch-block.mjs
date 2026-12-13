@@ -180,6 +180,123 @@ export function stripBlock(text) {
 }
 
 /**
+ * The top-level YAML entries of a patch document, with their line ranges.
+ *
+ * An entry starts at a `- ` line in column zero and owns every following line
+ * until the next one. Comments and blank lines between entries belong to the
+ * entry above them, which is enough here: the only document this parses is our
+ * own managed block.
+ *
+ * @param {string} text block text.
+ * @returns {Array<{start: number, end: number, text: string}>} entries.
+ */
+function entriesOf(text) {
+  const lines = text.split('\n')
+  // The trailing `END` marker is a comment, not part of the last entry: parsing
+  // must stop before it or the marker would travel with that entry when the
+  // block is rebuilt.
+  const end = lines.findIndex(line => line.trim() === END)
+  const visible = end === -1 ? lines.length : end
+  const ranges = []
+  let start = -1
+  for (let i = 0; i < visible; i++) {
+    if (/^-[ \t]/.test(lines[i])) {
+      if (start !== -1) ranges.push({ start, end: i })
+      start = i
+    }
+  }
+  if (start !== -1) ranges.push({ start, end: visible })
+  return ranges.map(range => ({ ...range, text: lines.slice(range.start, range.end).join('\n') }))
+}
+
+/** The row ids the managed block owns. */
+export const OWN_ROW_IDS = [
+  'fs-sandbox',
+  'spill-local',
+  'tool-fs-search',
+  'bash-sandbox',
+  'pwsh-sandbox',
+  'tool-pwsh',
+  'tool-bash',
+  'optional-tool-session-query',
+  'optional-session-search',
+]
+
+/**
+ * Whether one top-level entry belongs to this block.
+ * @param {string} entry entry text.
+ * @returns {boolean} true for a row or insert the block generates itself.
+ */
+export function isOwnEntry(entry) {
+  const first = entry.split('\n')[0].trim()
+  if (first.startsWith('- insert:')) return entry.includes(PACKAGE)
+  const match = /^- id:\s*["']?([^"'\s]+)["']?/.exec(first)
+  return match !== null && OWN_ROW_IDS.includes(match[1])
+}
+
+/**
+ * Entries that ended up inside the block but are not ours.
+ *
+ * DSH's settings writer appends a new top-level row at the end of the patch
+ * array, which is exactly where `END` sits, so a setting saved while this block
+ * is installed lands *inside* it. Rewriting the block naively would delete that
+ * user configuration; these entries are therefore carried over verbatim.
+ *
+ * @param {string | undefined} block block text.
+ * @returns {string[]} foreign entry texts, in document order.
+ */
+export function foreignEntries(block) {
+  if (typeof block !== 'string' || block === '') return []
+  return entriesOf(block)
+    .map(entry => entry.text)
+    .filter(entry => !isOwnEntry(entry))
+    .map(entry => entry.replace(/\s+$/, ''))
+}
+
+/**
+ * The block with foreign entries removed, for a meaning comparison.
+ * @param {string | undefined} block block text.
+ * @returns {string | undefined} our part of the block.
+ */
+export function withoutForeign(block) {
+  if (typeof block !== 'string') return block
+  const lines = block.split('\n')
+  const ranges = entriesOf(block).filter(entry => !isOwnEntry(entry.text))
+  for (const range of [...ranges].reverse()) lines.splice(range.start, range.end - range.start)
+  return lines.join('\n')
+}
+
+/**
+ * Detach the managed block from a document, keeping whatever guests it had.
+ * @param {string} text patch file contents.
+ * @returns {{body: string, foreign: string[]}} the document without the block,
+ *   and the entries that were living inside it.
+ */
+export function detachBlock(text) {
+  const block = currentBlock(text)
+  if (block === undefined) return { body: text, foreign: [] }
+  return { body: stripBlock(text), foreign: foreignEntries(block) }
+}
+
+/**
+ * Render one patch document with the managed block (re)installed last.
+ *
+ * Foreign entries found inside the previous block are written back immediately
+ * above the block, so the next rewrite can never swallow them and the settings
+ * that produced them keep applying.
+ *
+ * @param {string} text current patch file contents.
+ * @param {string} block the block to install.
+ * @returns {string} the new document.
+ */
+export function applyBlock(text, block) {
+  const { body, foreign } = detachBlock(text)
+  const head = body.replace(/\s*$/, '\n')
+  const guests = foreign.length === 0 ? '' : foreign.join('\n') + '\n'
+  return head + guests + block + '\n'
+}
+
+/**
  * The block currently in a patch document.
  * @param {string} text patch file contents.
  * @returns {string | undefined} the block, or undefined when absent or cut short.
@@ -208,6 +325,11 @@ export function currentBlock(text) {
 export function comparable(text) {
   return text
     .replaceAll('\r\n', '\n')
+    // A third-party YAML emitter folds the long `!!js` probes at its own
+    // width, which turns one scalar into several indented lines. Whitespace
+    // inside a scalar is not part of its meaning, so flatten it before the
+    // line-by-line pass — otherwise every re-serialization looks stale.
+    .replace(/!!js\s+'(?:[^']*)'/g, match => match.replace(/\s+/g, ' '))
     .split('\n')
     .map(line => {
       const indent = /^[ \t]*/.exec(line)[0]

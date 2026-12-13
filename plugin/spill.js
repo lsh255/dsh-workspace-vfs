@@ -36,8 +36,11 @@ export class WorkspaceSpillStore {
     const svc = await this.service()
     try {
       const sessions = this.ctx.get('sessions')
-      const agent = sessions?.get?.(sessionId)
-      const cwd = agent?.session?.header?.cwd
+      const entry = sessions?.get?.(sessionId)
+      // DSH 0.3 returns the Session itself from `sessions.get()`; earlier
+      // builds returned a record wrapping one as `.session`. Both spellings are
+      // read so the owner is found on either side of the upgrade.
+      const cwd = (entry?.header ?? entry?.session?.header)?.cwd
       if (typeof cwd === 'string' && cwd !== '') {
         const owner = await svc.workspaceForPath(cwd)
         if (owner !== undefined) return owner
