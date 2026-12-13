@@ -50,6 +50,10 @@ DSH 桌面进程
 代价是补丁**无条件**应用，所以"包在不在"由 bundles 选中状态保证，而不是 `!!js` 闸门。
 安装器（`tools/install.mjs`）只做两件事：声明 `link:` 依赖、把包名追加进 bundles。
 
+**热启用不做交接**：插件页的开关是热重载，旧 provider 的 fiber 还在，`ctx.provide('fs'|'shell'|'spillStore')`
+会撞重复注册。`lib/handover.js` 的 `assertFree()` 把这条失败改写成"… is still provided by X … Restart DSH"，
+让用户知道该重启而不是去查 bug。冷启动顺序是干净的：先建被禁用的 stock 行（不实例化），再建我们的行。
+
 服务替换一览：
 
 | 宿主缝 | 谁提供 | 插件接管后 |
@@ -245,7 +249,7 @@ host     = !isNew || physical     → kind: 'passthrough'（读写直接落盘�
 
 ## 9. 质量面
 
-- **174 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
+- **177 条断言，9 个文件，无框架**：纯策略单测 + 真服务 smoke + 客户端 bundle 纯函数；
 - 关键行为都有真机验证记录（沙箱 EPERM、只读 preset 拦截文件写、溢写落盘、策略拒绝、挂载凭据注入等）；
 - 工具 schema 单独测形状：`parameters` 必须是 JSON Schema object root。
 

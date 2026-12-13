@@ -73,7 +73,10 @@ DSH 默认把工作区当成一个目录：会话 cwd 在哪儿，文件就读�
    `dsh.profile.bundles`；任一步失败自动回滚。已经装过、链接还在时它是纯离线的（跳过 pnpm），0.1 秒完成。
 3. 启动 DSH。侧栏的工作区列表会变成这棵树，插件页里也能看到 `dsh-workspace-vfs`。
 
-**停用 / 卸载**：在插件页把 `dsh-workspace-vfs` 关掉（或移除），宿主 provider 会在下次启动时回来。
+**停用 / 卸载**：在插件页把 `dsh-workspace-vfs` 关掉（或移除），宿主 provider 会在**下次启动**时回来。
+反过来也一样：这个插件替换 `ctx.fs`/`ctx.shell`/`ctx.spillStore`，**启用或升级一律以重启完成**。
+插件页的开关是热重载，旧 provider 还活着时插件会拒绝交接并提示 "Restart DSH"——那不是故障，是防止两个 provider 抢同一个服务。
+
 只想检查状态、不改任何东西：
 
 ```sh
@@ -117,7 +120,7 @@ Agent 侧另有 10 个工具：`workspace_access`、`workspace_policy`、`worksp
 
 ## 测试
 
-174 条断言，9 个文件，无框架：
+177 条断言，9 个文件，无框架：
 
 ```sh
 node test/run.mjs       # 纯策略：路径、授权、overlay（含 commit 基线）、配额、访问链

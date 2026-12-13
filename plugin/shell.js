@@ -26,6 +26,7 @@ import { VirtualShell } from '../lib/shell.js'
 import { commandVerdict } from '../lib/policy.js'
 import { HiddenWorld } from '../lib/hidden-world.js'
 import { RunnerError } from '../lib/runner.js'
+import { assertFree } from '../lib/handover.js'
 
 const DEFAULT_TIMEOUT = 120000
 const MAX_TIMEOUT = 600000
@@ -308,9 +309,10 @@ export const inject = ['workspaceVfs']
  * Publish the provider as ctx.shell, and keep the PowerShell tool out of every
  * agent.
  *
- * The stock `pwsh-sandbox` (the Windows `ctx.shell` provider) is disabled by the
- * managed block while this file exists; providing `shell` without that would be
- * a duplicate-service error. The **agent preset** also registers its own
+ * The stock `pwsh-sandbox` (the Windows `ctx.shell` provider) is disabled by
+ * this package's bundle patch while the bundle is selected; providing `shell`
+ * without that would be a duplicate-service error (see the handover guard at
+ * the top of `apply`). The **agent preset** also registers its own
  * `tool-pwsh` inside the preset scope, which a profile patch cannot reach (the
  * preset is a separate loader subtree). The workspace shell speaks a POSIX
  * command language, so that tool is denied in each agent's own scope instead:
@@ -321,6 +323,7 @@ export const inject = ['workspaceVfs']
  * @returns {void}
  */
 export function apply(ctx, config = {}) {
+  assertFree(ctx, 'shell')
   const provider = new WorkspaceShell(ctx, config)
   if (typeof ctx.provide === 'function') ctx.provide('shell', provider)
   else ctx.reflect.provide('shell', provider)

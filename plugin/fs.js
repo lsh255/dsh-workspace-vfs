@@ -11,6 +11,7 @@
 
 import { isHostAbsolute, isInsideVPath, joinVPath, normalizeVPath, toHost, toVirtual } from '../lib/paths.js'
 import { VfsError } from '../lib/vfs.js'
+import { assertFree } from '../lib/handover.js'
 
 const ERROR_CODES = {
   ENOENT: 'FS_NOT_FOUND',
@@ -547,6 +548,7 @@ export const inject = ['workspaceVfs']
  * @returns {void}
  */
 export function apply(ctx, config = {}) {
+  assertFree(ctx, 'fs')
   if (typeof ctx.provide === 'function') ctx.provide('fs', new WorkspaceFileSystem(ctx, config))
   else ctx.reflect.provide('fs', new WorkspaceFileSystem(ctx, config))
 }

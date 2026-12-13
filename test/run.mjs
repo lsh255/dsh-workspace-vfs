@@ -13,6 +13,7 @@ import { Store, normalizeTable } from '../lib/store.js'
 import { applyPrune, planPrune } from '../lib/registry-prune.js'
 import { effectiveAccess, expireSessionFrames, normalizeAccess, planSwitch, rankOf } from '../lib/access.js'
 import { World, VfsError } from '../lib/vfs.js'
+import { assertFree, serviceHolder } from '../lib/handover.js'
 
 let passed = 0
 let failed = 0
@@ -302,6 +303,25 @@ await test('an unknown level ranks as write and a step cannot skip', async () =>
   assert.equal(rankOf('read'), 0)
   assert.equal(rankOf('write'), 1)
   assert.equal(rankOf('garbage'), 1)
+})
+
+console.log('service handover')
+
+await test('a free service key passes the handover guard', async () => {
+  const ctx = { get() { return undefined } }
+  assert.equal(serviceHolder(ctx, 'fs'), undefined)
+  assertFree(ctx, 'fs')
+})
+
+await test('a held service key refuses with the holder and a restart hint', async () => {
+  class SandboxedFileSystem {}
+  const ctx = { get(name) { return name === 'fs' ? new SandboxedFileSystem() : undefined } }
+  assert.equal(serviceHolder(ctx, 'fs'), 'SandboxedFileSystem')
+  let caught
+  try { assertFree(ctx, 'fs') } catch (error) { caught = error }
+  assert.ok(caught, 'a held key must refuse')
+  assert.match(caught.message, /SandboxedFileSystem/)
+  assert.match(caught.message, /Restart DSH/)
 })
 
 console.log('registry reconcile')

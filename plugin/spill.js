@@ -9,6 +9,7 @@
  */
 
 import { joinVPath } from '../lib/paths.js'
+import { assertFree } from '../lib/handover.js'
 
 function safeName(name) {
   const raw = typeof name === 'string' && name !== '' ? name : 'spill.txt'
@@ -82,6 +83,7 @@ export const inject = ['workspaceVfs']
  * @returns {void}
  */
 export function apply(ctx) {
+  assertFree(ctx, 'spillStore')
   if (typeof ctx.provide === 'function') ctx.provide('spillStore', new WorkspaceSpillStore(ctx))
   else ctx.reflect.provide('spillStore', new WorkspaceSpillStore(ctx))
 }

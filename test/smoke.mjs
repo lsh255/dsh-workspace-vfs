@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { WorkspaceVfs } from '../index.js'
 import { WorkspaceFileSystem } from '../plugin/fs.js'
+import { apply as applyFs } from '../plugin/fs.js'
 import { WorkspaceShell } from '../plugin/shell.js'
 import { apply as applyShell } from '../plugin/shell.js'
 import { WorkspaceSpillStore } from '../plugin/spill.js'
@@ -306,6 +307,31 @@ await test('raising above the base needs approval', async () => {
   assert.equal(svc.accessOf('w-child'), 'read')
   await svc.setBaseAccess('w-child', 'write')
   assert.equal(svc.accessOf('w-child'), 'write')
+})
+
+console.log('service handover')
+
+await test('a live handover refuses with a restart hint instead of a duplicate service', async () => {
+  class SandboxedFileSystem {}
+  class SandboxPwshExecutor {}
+  const occupied = {
+    get(name) {
+      if (name === 'fs') return new SandboxedFileSystem()
+      if (name === 'shell') return new SandboxPwshExecutor()
+      return undefined
+    },
+    provide() {},
+    logger: { warn() {} },
+  }
+  const wantsRestart = holder => (error) => error.message.includes(holder) && error.message.includes('Restart DSH')
+  // Hot enable: the stock provider still holds the key, so publishing would be a
+  // duplicate service. The guard names the holder and the remedy.
+  assert.throws(() => applyFs(occupied), wantsRestart('SandboxedFileSystem'))
+  assert.throws(() => applyShell(occupied), wantsRestart('SandboxPwshExecutor'))
+  // A free key publishes normally.
+  const free = { get() { return undefined }, provide() {}, logger: { warn() {} } }
+  applyFs(free)
+  applyShell(free)
 })
 
 console.log('workspace policy')

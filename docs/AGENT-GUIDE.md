@@ -132,7 +132,12 @@ ctx.tools.register({
 5. 安装/修复：`node tools/install.mjs`（DSH 退出后）。它只做四件事：声明 `link:` 依赖（已 link 时跳过 pnpm）、
    就地重建 junction、把包名追加进 bundles、把旧版本留下的受管块从 profile 补丁里迁走（保留用户自己的行）。
    `--check` 只读，报告 `linked / selected / legacy`。
-6. 不写 profile 的 `cordis.patch.yml`，不提供 `.cmd` 启动器；需要独立开关就用插件页的启用/禁用。
+6. 不写 profile 的 `cordis.patch.yml`，不提供 `.cmd` 启动器；需要开关就在插件页启用/禁用。
+7. **这个 bundle 替换服务（`ctx.fs` / `ctx.shell` / `ctx.spillStore`），属于"换心脏"**：只能用重启完成启用或升级。
+   插件页的开关是热重载，旧 provider 的 fiber 还活着，`ctx.provide` 会撞重复注册；`lib/handover.js` 的
+   `assertFree()` 会把那条消息改写成"… is still provided by X … Restart DSH"，这是有意的安全拒绝，不是 bug。
+   流程是：退出 DSH → `node tools/install.mjs`（或改完代码）→ 启动。冷启动时被禁用的 stock 行不会实例化，
+   交接是干净的。
 
 ---
 
